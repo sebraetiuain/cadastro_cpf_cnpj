@@ -1,0 +1,842 @@
+"""Janela do programa: Consulta, Opções, Versões e Ajuda."""
+from __future__ import annotations
+
+import os
+import platform
+import queue
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from pathlib import Path
+from tkinter import filedialog, messagebox
+
+import customtkinter as ctk
+
+from .. import NOME_APP, RAIZ, __version__, atualizador as A, chrome, config, pasta_dados
+from ..config import SITUACOES
+from ..documentos import ErroPlanilha
+from ..execucao import Avisos, Execucao
+
+# ---------------------------------------------------------------------------
+# Cores (claro, escuro)
+# ---------------------------------------------------------------------------
+AZUL = ("#1a5fb4", "#3584e4")
+AZUL_ESCURO = ("#144a8c", "#2a6bc0")
+FUNDO = ("#f2f4f8", "#15171c")
+CARTAO = ("#ffffff", "#20232a")
+BORDA = ("#dde3ec", "#2e323a")
+TEXTO = ("#1c2430", "#e8eaed")
+SUAVE = ("#667085", "#9aa1ad")
+LATERAL = "#0f2847"
+VERDE = ("#1e8e3e", "#34a853")
+VERMELHO = ("#c5221f", "#ea4335")
+LARANJA = ("#b06000", "#f29900")
+CINZA = ("#8a94a6", "#5f6673")
+
+CONTADORES = (
+    ("baixada", "Baixadas", VERMELHO),
+    ("suspensa", "Suspensas", LARANJA),
+    ("acessado", "Acessados", VERDE),
+    ("nao_encontrado", "Não encontrados", AZUL),
+    ("erro", "Com erro", CINZA),
+)
+
+
+def fonte(tam=13, negrito=False):
+    return ctk.CTkFont(family="Segoe UI", size=tam, weight="bold" if negrito else "normal")
+
+
+def abrir_no_sistema(caminho):
+    if platform.system() == "Windows":
+        os.startfile(caminho)  # noqa: S606
+    else:
+        subprocess.Popen(["xdg-open", str(caminho)])
+
+
+def tempo_legivel(seg):
+    seg = int(seg)
+    if seg < 60:
+        return "menos de 1 min"
+    h, m = divmod(seg // 60, 60)
+    return f"{h} h {m:02d} min" if h else f"{m} min"
+
+
+class Cartao(ctk.CTkFrame):
+    def __init__(self, mestre, titulo="", numero=""):
+        super().__init__(mestre, fg_color=CARTAO, corner_radius=12, border_width=1, border_color=BORDA)
+        if titulo:
+            topo = ctk.CTkFrame(self, fg_color="transparent")
+            topo.pack(fill="x", padx=16, pady=(14, 4))
+            if numero:
+                ctk.CTkLabel(topo, text=numero, width=28, height=28, corner_radius=14, fg_color=AZUL,
+                             text_color="white", font=fonte(12, True)).pack(side="left", padx=(0, 8))
+            ctk.CTkLabel(topo, text=titulo, font=fonte(15, True), text_color=TEXTO).pack(side="left")
+
+
+def botao(mestre, texto, comando, estilo="azul", **kw):
+    cores = {
+        "azul": dict(fg_color=AZUL, hover_color=AZUL_ESCURO, text_color="white"),
+        "vermelho": dict(fg_color=VERMELHO, hover_color=("#a51c19", "#c5221f"), text_color="white"),
+        "neutro": dict(fg_color=("#e8ecf2", "#2c3038"), hover_color=("#dbe1ea", "#363b45"), text_color=TEXTO),
+    }[estilo]
+    kw.setdefault("height", 36)
+    return ctk.CTkButton(mestre, text=texto, command=comando, font=fonte(13, True), corner_radius=8, **cores, **kw)
+
+
+# ===========================================================================
+class App(ctk.CTk):
+
+    def __init__(self):
+        self.cfg = config.ler()
+        ctk.set_appearance_mode({"Claro": "light", "Escuro": "dark"}.get(self.cfg["tema"], "system"))
+        super().__init__(fg_color=FUNDO)
+        self.title(f"{NOME_APP}  ·  v{__version__}")
+        larg, alt = 1180, 760
+        self.geometry(f"{larg}x{alt}+{max(0, (self.winfo_screenwidth() - larg) // 2)}+"
+                      f"{max(0, (self.winfo_screenheight() - alt) // 2 - 20)}")
+        self.minsize(1000, 640)
+        try:
+            if platform.system() == "Windows":
+                self.iconbitmap(str(RAIZ / "consulta" / "icone.ico"))
+        except Exception:  # noqa: BLE001
+            pass
+
+        self.fila: queue.Queue = queue.Queue()
+        self.execucao: Execucao | None = None
+        self.planilha = ""
+        self.fechando = False
+
+        self.grid_columnconfigure(1, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+        self._lateral()
+        self.area = ctk.CTkFrame(self, fg_color="transparent")
+        self.area.grid(row=0, column=1, sticky="nsew")
+        self.area.grid_rowconfigure(0, weight=1)
+        self.area.grid_columnconfigure(0, weight=1)
+        self.telas = {
+            "Consulta": TelaConsulta(self),
+            "Opções": TelaOpcoes(self),
+            "Versões": TelaVersoes(self),
+            "Ajuda": TelaAjuda(self),
+        }
+        self.mostrar("Consulta")
+
+        self.protocol("WM_DELETE_WINDOW", self.fechar)
+        self.after(80, self._ler_fila)
+        self.after(500, self._vigiar_chrome)
+        self.after(1500, self._procurar_versao_em_silencio)
+        if self.cfg["ultima_planilha"] and os.path.exists(self.cfg["ultima_planilha"]):
+            self.after(300, lambda: self.telas["Consulta"].usar_planilha(self.cfg["ultima_planilha"]))
+
+    # ------------------------------------------------------------------
+    def _lateral(self):
+        lado = ctk.CTkFrame(self, fg_color=LATERAL, corner_radius=0, width=220)
+        lado.grid(row=0, column=0, sticky="nsw")
+        lado.grid_propagate(False)
+        ctk.CTkLabel(lado, text="Consulta\nCPF / CNPJ", font=fonte(20, True), text_color="white",
+                     justify="left").pack(anchor="w", padx=22, pady=(26, 0))
+        ctk.CTkLabel(lado, text=f"FOCO · Salesforce · v{__version__}", font=fonte(11),
+                     text_color="#9fb3cf").pack(anchor="w", padx=22, pady=(2, 24))
+        self.botoes_menu = {}
+        for nome in ("Consulta", "Opções", "Versões", "Ajuda"):
+            b = ctk.CTkButton(lado, text=f"   {nome}", anchor="w", height=42, corner_radius=8,
+                              font=fonte(14, True), fg_color="transparent", hover_color="#1d3d66",
+                              text_color="#dce6f5", command=lambda n=nome: self.mostrar(n))
+            b.pack(fill="x", padx=12, pady=2)
+            self.botoes_menu[nome] = b
+        self.lbl_nova = ctk.CTkButton(lado, text="", height=34, corner_radius=8, font=fonte(12, True),
+                                      fg_color="#2b8a3e", hover_color="#237032", command=lambda: self.mostrar("Versões"))
+        rodape = ctk.CTkFrame(lado, fg_color="transparent")
+        rodape.pack(side="bottom", fill="x", padx=18, pady=18)
+        self.lbl_chrome = ctk.CTkLabel(rodape, text="●  Chrome fechado", font=fonte(12), text_color="#f2a7a7")
+        self.lbl_chrome.pack(anchor="w")
+
+    def mostrar(self, nome):
+        for n, b in self.botoes_menu.items():
+            b.configure(fg_color="#24508a" if n == nome else "transparent")
+        tela = self.telas[nome]
+        for outra in self.telas.values():
+            if outra is not tela:
+                outra.grid_forget()
+        tela.grid(row=0, column=0, sticky="nsew")
+        if hasattr(tela, "ao_mostrar"):
+            tela.ao_mostrar()
+
+    # ------------------------------------------------------------------
+    # Comunicação com as tarefas em segundo plano
+    # ------------------------------------------------------------------
+    def na_tela(self, fn, *args):
+        self.fila.put((fn, args))
+
+    def _ler_fila(self):
+        try:
+            for _ in range(200):
+                fn, args = self.fila.get_nowait()
+                fn(*args)
+        except queue.Empty:
+            pass
+        self.after(80, self._ler_fila)
+
+    def tarefa(self, trabalho, pronto=None, erro=None):
+        """Roda trabalho() em segundo plano e chama pronto(resultado) ou erro(exceção) na tela."""
+        def rodar():
+            try:
+                r = trabalho()
+            except Exception as e:  # noqa: BLE001
+                if erro:
+                    self.na_tela(erro, e)
+                else:
+                    self.na_tela(self.avisar, f"{type(e).__name__}: {e}", "Erro")
+                return
+            if pronto:
+                self.na_tela(pronto, r)
+        threading.Thread(target=rodar, daemon=True).start()
+
+    def avisar(self, texto, titulo=None):
+        messagebox.showinfo(titulo or NOME_APP, texto, parent=self)
+
+    @property
+    def executando(self):
+        return self.execucao is not None
+
+    # ------------------------------------------------------------------
+    def _vigiar_chrome(self):
+        def ver():
+            ok = chrome.aberto()
+            self.na_tela(lambda: (
+                self.lbl_chrome.configure(text="●  Chrome do bot aberto" if ok else "●  Chrome fechado",
+                                          text_color="#8fe0a4" if ok else "#f2a7a7"),
+                self.telas["Consulta"].estado_chrome(ok)))
+        threading.Thread(target=ver, daemon=True).start()
+        self.after(3000, self._vigiar_chrome)
+
+    def _procurar_versao_em_silencio(self):
+        def achou(v):
+            if v:
+                self.telas["Versões"].nova = v
+                self.lbl_nova.configure(text=f"Nova versão {v.nome}")
+                self.lbl_nova.pack(fill="x", padx=12, pady=(18, 0))
+        self.tarefa(lambda: A.procurar(8), achou, lambda e: None)
+
+    def fechar(self):
+        if self.executando:
+            if not messagebox.askyesno(NOME_APP, "A consulta está rodando.\n\nParar, salvar o que já foi feito e fechar?",
+                                       parent=self):
+                return
+            self.fechando = True
+            self.execucao.parar.set()
+            self.telas["Consulta"].log("Fechando: terminando o registro atual e salvando...", "aviso")
+            return
+        self.destroy()
+
+
+# ===========================================================================
+class AvisosTela(Avisos):
+    def __init__(self, app: App):
+        self.app = app
+
+    def log(self, texto, tipo=""):
+        self.app.na_tela(self.app.telas["Consulta"].log, texto, tipo)
+
+    def progresso(self, feitos, total, contagem, restante):
+        self.app.na_tela(self.app.telas["Consulta"].progresso, feitos, total, contagem, restante)
+
+    def perguntar(self, titulo, texto):
+        resp, ok = {}, threading.Event()
+
+        def abrir():
+            try:
+                resp["sim"] = messagebox.askyesno(titulo, texto, parent=self.app)
+            finally:
+                ok.set()
+        self.app.na_tela(abrir)
+        ok.wait()
+        return resp.get("sim", False)
+
+
+# ===========================================================================
+class TelaConsulta(ctk.CTkFrame):
+
+    def __init__(self, app: App):
+        super().__init__(app.area, fg_color=FUNDO, corner_radius=0)
+        self.app = app
+        self.grid_columnconfigure((0, 1, 2), weight=1, uniform="passos")
+        self.grid_rowconfigure(2, weight=1)
+
+        ctk.CTkLabel(self, text="Consulta de situação cadastral", font=fonte(22, True), text_color=TEXTO
+                     ).grid(row=0, column=0, columnspan=3, sticky="w", padx=24, pady=(20, 10))
+
+        # 1 Chrome -------------------------------------------------------
+        c1 = Cartao(self, "Chrome do bot", "1")
+        c1.grid(row=1, column=0, sticky="nsew", padx=(20, 8), pady=4)
+        self.lbl_c1 = ctk.CTkLabel(c1, text="Abra o Chrome e faça o login no FOCO.", font=fonte(12),
+                                   text_color=SUAVE, wraplength=260, justify="left")
+        self.lbl_c1.pack(anchor="w", padx=16, pady=(2, 10))
+        self.b_chrome = botao(c1, "Abrir Chrome", self.abrir_chrome)
+        self.b_chrome.pack(anchor="w", padx=16, pady=(0, 16))
+
+        # 2 Planilha -----------------------------------------------------
+        c2 = Cartao(self, "Planilha", "2")
+        c2.grid(row=1, column=1, sticky="nsew", padx=8, pady=4)
+        self.lbl_arq = ctk.CTkLabel(c2, text="Nenhuma planilha escolhida", font=fonte(13, True),
+                                    text_color=TEXTO, wraplength=260, justify="left")
+        self.lbl_arq.pack(anchor="w", padx=16)
+        self.lbl_info = ctk.CTkLabel(c2, text="Colunas CPF e/ou CNPJ (.xlsx ou .csv)", font=fonte(12),
+                                     text_color=SUAVE, wraplength=260, justify="left")
+        self.lbl_info.pack(anchor="w", padx=16, pady=(0, 10))
+        l2 = ctk.CTkFrame(c2, fg_color="transparent")
+        l2.pack(anchor="w", padx=16, pady=(0, 16))
+        botao(l2, "Escolher planilha", self.escolher).pack(side="left")
+        botao(l2, "Modelo", self.salvar_modelo, "neutro", width=80).pack(side="left", padx=8)
+
+        # 3 Executar -----------------------------------------------------
+        c3 = Cartao(self, "Executar", "3")
+        c3.grid(row=1, column=2, sticky="nsew", padx=(8, 20), pady=4)
+        self.lbl_c3 = ctk.CTkLabel(c3, text="Escolha a planilha para começar.", font=fonte(12),
+                                   text_color=SUAVE, wraplength=260, justify="left")
+        self.lbl_c3.pack(anchor="w", padx=16, pady=(2, 10))
+        l3 = ctk.CTkFrame(c3, fg_color="transparent")
+        l3.pack(fill="x", padx=16, pady=(0, 16))
+        l3.grid_columnconfigure((0, 1), weight=1, uniform="b")
+        self.b_iniciar = botao(l3, "Iniciar", self.iniciar, state="disabled", width=60)
+        self.b_iniciar.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        self.b_parar = botao(l3, "Parar e salvar", self.parar, "vermelho", state="disabled", width=60)
+        self.b_parar.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+
+        # Progresso e registro ------------------------------------------
+        c4 = Cartao(self)
+        c4.grid(row=2, column=0, columnspan=3, sticky="nsew", padx=20, pady=(12, 20))
+        c4.grid_columnconfigure(0, weight=1)
+        c4.grid_rowconfigure(3, weight=1)
+
+        topo = ctk.CTkFrame(c4, fg_color="transparent")
+        topo.grid(row=0, column=0, sticky="ew", padx=16, pady=(14, 4))
+        self.lbl_prog = ctk.CTkLabel(topo, text="Progresso", font=fonte(14, True), text_color=TEXTO)
+        self.lbl_prog.pack(side="left")
+        self.lbl_tempo = ctk.CTkLabel(topo, text="", font=fonte(12), text_color=SUAVE)
+        self.lbl_tempo.pack(side="right")
+        self.barra = ctk.CTkProgressBar(c4, height=10, corner_radius=5, progress_color=AZUL)
+        self.barra.set(0)
+        self.barra.grid(row=1, column=0, sticky="ew", padx=16)
+
+        chips = ctk.CTkFrame(c4, fg_color="transparent")
+        chips.grid(row=2, column=0, sticky="ew", padx=12, pady=(12, 6))
+        self.chips = {}
+        for chave, nome, cor in CONTADORES:
+            f = ctk.CTkFrame(chips, fg_color=("#f6f8fb", "#262a31"), corner_radius=8)
+            f.pack(side="left", padx=4, fill="x", expand=True)
+            n = ctk.CTkLabel(f, text="0", font=fonte(20, True), text_color=cor)
+            n.pack(anchor="w", padx=12, pady=(6, 0))
+            ctk.CTkLabel(f, text=nome, font=fonte(11), text_color=SUAVE).pack(anchor="w", padx=12, pady=(0, 6))
+            self.chips[chave] = n
+
+        self.txt = ctk.CTkTextbox(c4, font=ctk.CTkFont(family="Consolas", size=12), wrap="word",
+                                  fg_color=("#fbfcfe", "#1a1d22"), border_width=1, border_color=BORDA)
+        self.txt.grid(row=3, column=0, sticky="nsew", padx=16, pady=(6, 6))
+        for tag, cor in (("titulo", AZUL), ("erro", VERMELHO), ("baixada", VERMELHO), ("suspensa", LARANJA),
+                         ("ok", VERDE), ("aviso", LARANJA), ("passo", SUAVE), ("info", TEXTO)):
+            self.txt.tag_config(tag, foreground=cor[0] if ctk.get_appearance_mode() == "Light" else cor[1])
+        self.txt.configure(state="disabled")
+
+        baixo = ctk.CTkFrame(c4, fg_color="transparent")
+        baixo.grid(row=4, column=0, sticky="ew", padx=16, pady=(0, 14))
+        self.b_resultado = botao(baixo, "Abrir resultado", self.abrir_resultado, "neutro", state="disabled")
+        self.b_resultado.pack(side="left")
+        botao(baixo, "Abrir pasta", self.abrir_pasta, "neutro").pack(side="left", padx=8)
+        self.ver_passos = ctk.BooleanVar(value=False)
+        ctk.CTkCheckBox(baixo, text="Mostrar cada passo no registro", variable=self.ver_passos, font=fonte(12),
+                        text_color=SUAVE).pack(side="right")
+        botao(baixo, "Limpar", self.limpar, "neutro", width=80).pack(side="right", padx=12)
+
+        self.log(f"{NOME_APP} v{__version__} pronto.", "info")
+
+    # ------------------------------------------------------------------
+    def log(self, texto, tipo=""):
+        if tipo == "passo" and not self.ver_passos.get():
+            return
+        self.txt.configure(state="normal")
+        if tipo == "titulo":
+            self.txt.insert("end", "\n")
+        self.txt.insert("end", f"{time.strftime('%H:%M:%S')}  {texto.strip()}\n", tipo or "info")
+        linhas = int(self.txt.index("end-1c").split(".")[0])
+        if linhas > 4000:
+            self.txt.delete("1.0", f"{linhas - 3000}.0")
+        self.txt.see("end")
+        self.txt.configure(state="disabled")
+        try:
+            with open(pasta_dados() / "registro_ultima_execucao.txt", "a", encoding="utf-8") as f:
+                f.write(f"{time.strftime('%d/%m %H:%M:%S')} {texto.strip()}\n")
+        except OSError:
+            pass
+
+    def limpar(self):
+        self.txt.configure(state="normal")
+        self.txt.delete("1.0", "end")
+        self.txt.configure(state="disabled")
+
+    def progresso(self, feitos, total, contagem, restante):
+        self.barra.set(feitos / total if total else 0)
+        self.lbl_prog.configure(text=f"{feitos} de {total} ({feitos * 100 // max(total, 1)}%)")
+        self.lbl_tempo.configure(text=f"Faltam cerca de {tempo_legivel(restante)}" if restante else "")
+        for chave, lbl in self.chips.items():
+            lbl.configure(text=str(contagem.get(chave, 0)))
+        if self.app.execucao and Path(self.app.execucao.caminho_log).exists():
+            self.b_resultado.configure(state="normal")
+
+    def estado_chrome(self, aberto):
+        self.lbl_c1.configure(text="Aberto. Confira se o login no FOCO está feito." if aberto
+                              else "Abra o Chrome e faça o login no FOCO.",
+                              text_color=VERDE if aberto else SUAVE)
+        self.b_chrome.configure(text="Mostrar Chrome" if aberto else "Abrir Chrome")
+
+    # ------------------------------------------------------------------
+    def abrir_chrome(self):
+        self.b_chrome.configure(state="disabled")
+
+        def fim(ok):
+            self.b_chrome.configure(state="normal")
+            if ok:
+                self.estado_chrome(True)
+            else:
+                self.app.avisar("O Chrome não abriu a tempo. Feche todas as janelas do Chrome do bot e tente de novo.")
+
+        def erro(e):
+            self.b_chrome.configure(state="normal")
+            self.app.avisar(str(e))
+        self.app.tarefa(chrome.abrir, fim, erro)
+
+    def escolher(self):
+        inicial = os.path.dirname(self.app.cfg["ultima_planilha"]) or str(Path.home())
+        arq = filedialog.askopenfilename(parent=self, title="Escolha a planilha", initialdir=inicial,
+                                         filetypes=[("Planilhas", "*.xlsx *.xlsm *.csv"), ("Todos", "*.*")])
+        if arq:
+            self.usar_planilha(arq)
+
+    def usar_planilha(self, arq):
+        if self.app.executando:
+            return
+        self.app.planilha = arq
+        self.app.cfg = config.gravar(ultima_planilha=arq)
+        self.lbl_arq.configure(text=Path(arq).name)
+        self.lbl_info.configure(text="Lendo...")
+        self.b_iniciar.configure(state="disabled")
+
+        def ler():
+            return Execucao(arq, self.app.cfg).previa()
+
+        def pronto(r):
+            info, feitos, total = r
+            self.lbl_info.configure(
+                text=f"{info['linhas']} linhas · {info['cpfs']} CPF · {info['cnpjs']} CNPJ"
+                     + (f" · {info['invalidos']} inválidos" if info["invalidos"] else "")
+                     + f"\nColunas: {', '.join(info['colunas'])}", text_color=SUAVE)
+            if not total:
+                self.lbl_c3.configure(text="Nenhum CPF/CNPJ para pesquisar com as opções atuais.", text_color=VERMELHO)
+                return
+            if 0 < feitos < total:
+                self.lbl_c3.configure(text=f"Já existe resultado: {feitos} de {total} feitos. "
+                                           f"Vai continuar do que falta ({total - feitos}).", text_color=AZUL)
+                self.b_iniciar.configure(text=f"Continuar ({total - feitos})")
+            elif feitos and feitos == total:
+                self.lbl_c3.configure(text=f"Esta planilha já foi concluída ({total} registros).", text_color=VERDE)
+                self.b_iniciar.configure(text="Iniciar")
+            else:
+                self.lbl_c3.configure(text=f"{total} CPF/CNPJ para pesquisar.", text_color=SUAVE)
+                self.b_iniciar.configure(text="Iniciar")
+            self.b_iniciar.configure(state="normal")
+            log = Path(arq).with_name("Log_Final.xlsx")
+            self.b_resultado.configure(state="normal" if log.exists() else "disabled")
+
+        def erro(e):
+            self.lbl_info.configure(text=str(e) if isinstance(e, ErroPlanilha) else f"Erro ao ler: {e}",
+                                    text_color=VERMELHO)
+        self.app.tarefa(ler, pronto, erro)
+
+    def salvar_modelo(self):
+        destino = filedialog.asksaveasfilename(parent=self, title="Salvar planilha modelo",
+                                               initialfile="Modelo consulta CPF CNPJ.xlsx", defaultextension=".xlsx",
+                                               filetypes=[("Excel", "*.xlsx")])
+        if destino:
+            shutil.copyfile(RAIZ / "Base Modelo.xlsx", destino)
+            abrir_no_sistema(destino)
+
+    # ------------------------------------------------------------------
+    def iniciar(self):
+        if not self.app.planilha or self.app.executando:
+            return
+        if not chrome.aberto():
+            if not messagebox.askyesno(NOME_APP, "O Chrome do bot não está aberto.\n\nAbrir agora e começar? "
+                                       "Se o FOCO pedir login, faça o login: o bot espera.", parent=self):
+                return
+        self.app.cfg = config.ler()
+        ex = Execucao(self.app.planilha, self.app.cfg, AvisosTela(self.app))
+        self.app.execucao = ex
+        self._travar(True)
+        self.log("Iniciando a consulta...", "titulo")
+        inicio = time.time()
+
+        def trabalho():
+            return ex.rodar()
+
+        def fim(resumo):
+            self._terminou(resumo, time.time() - inicio)
+
+        def erro(e):
+            self.log(f"Erro: {e}", "erro")
+            with open(pasta_dados() / "erro_execucao.txt", "w", encoding="utf-8") as f:
+                f.write("".join(traceback.format_exception(e)))
+            self._terminou(None, 0, str(e))
+        self.app.tarefa(trabalho, fim, erro)
+
+    def parar(self):
+        if self.app.execucao:
+            self.app.execucao.parar.set()
+            self.b_parar.configure(state="disabled", text="Parando...")
+            self.log("Parando: termino o registro atual e salvo.", "aviso")
+
+    def _travar(self, rodando):
+        self.b_iniciar.configure(state="disabled" if rodando else "normal")
+        self.b_parar.configure(state="normal" if rodando else "disabled", text="Parar e salvar")
+        self.app.telas["Opções"].travar(rodando)
+
+    def _terminou(self, resumo, duracao, erro=""):
+        self.app.execucao = None
+        self._travar(False)
+        if self.app.fechando:
+            self.app.destroy()
+            return
+        if self.app.cfg.get("som_ao_terminar"):
+            try:
+                if platform.system() == "Windows":
+                    import winsound
+                    winsound.MessageBeep(winsound.MB_ICONASTERISK)
+                else:
+                    self.bell()
+            except Exception:  # noqa: BLE001
+                pass
+        self.usar_planilha(self.app.planilha)
+        if not resumo:
+            messagebox.showerror(NOME_APP, f"A consulta parou.\n\n{erro}", parent=self)
+            return
+        c = resumo["contagem"]
+        texto = (f"Baixadas (não acessadas): {c['baixada']}\nSuspensas (não acessadas): {c['suspensa']}\n"
+                 f"Cadastros acessados: {c['acessado']}\nNão encontrados: {c['nao_encontrado']}\n"
+                 f"Inválidos: {c['invalido']}   Com erro: {c['erro']}")
+        if resumo["motivo"]:
+            cab = (f"Parou antes do fim: {resumo['motivo']}.\nFeitos {resumo['feitos']} de {resumo['total']}. "
+                   "Para continuar, clique em Continuar.\n\n")
+        else:
+            cab = f"Consulta concluída em {tempo_legivel(duracao)}.\n\n"
+        self.log(cab.strip() + "\n" + texto, "ok" if not resumo["motivo"] else "aviso")
+        if resumo["arquivo"]:
+            self.log(f"Resultado: {resumo['arquivo']}", "info")
+        messagebox.showinfo(NOME_APP, cab + texto, parent=self)
+        if resumo["arquivo"] and self.app.cfg.get("abrir_ao_terminar") and not resumo["motivo"]:
+            abrir_no_sistema(resumo["arquivo"])
+
+    def abrir_resultado(self):
+        if self.app.execucao:
+            alvo = Path(self.app.execucao.caminho_log)
+        else:
+            pasta = Path(self.app.planilha).parent
+            logs = sorted(pasta.glob("Log_Final*.xlsx"), key=lambda p: p.stat().st_mtime, reverse=True)
+            alvo = logs[0] if logs else None
+        if alvo and alvo.exists():
+            if self.app.execucao:
+                # Abrir o próprio arquivo travaria a gravação: abre uma cópia
+                copia = alvo.with_name("Log_Final (cópia para consulta).xlsx")
+                shutil.copyfile(alvo, copia)
+                alvo = copia
+            abrir_no_sistema(alvo)
+
+    def abrir_pasta(self):
+        abrir_no_sistema(Path(self.app.planilha).parent if self.app.planilha else Path.home())
+
+
+# ===========================================================================
+class TelaOpcoes(ctk.CTkScrollableFrame):
+
+    def __init__(self, app: App):
+        super().__init__(app.area, fg_color=FUNDO, corner_radius=0)
+        self.app = app
+        self.controles = []
+        cfg = app.cfg
+        ctk.CTkLabel(self, text="Opções", font=fonte(22, True), text_color=TEXTO).pack(anchor="w", padx=24, pady=(20, 4))
+        ctk.CTkLabel(self, text="Valem para a próxima consulta. São gravadas neste computador.", font=fonte(12),
+                     text_color=SUAVE).pack(anchor="w", padx=24, pady=(0, 10))
+
+        c = self._cartao("Situações que NÃO entram no cadastro",
+                         "O bot só anota no resultado. As demais situações ele acessa.")
+        self.sit = {}
+        linha = ctk.CTkFrame(c, fg_color="transparent")
+        linha.pack(anchor="w", padx=16, pady=(0, 14))
+        for s in SITUACOES:
+            v = ctk.BooleanVar(value=s in cfg["nao_acessar"])
+            cb = ctk.CTkCheckBox(linha, text=s, variable=v, font=fonte(13), command=self._salvar_sit)
+            cb.pack(side="left", padx=(0, 18))
+            self.sit[s] = v
+            self.controles.append(cb)
+
+        c = self._cartao("O que pesquisar", "Em cada linha, o CPF vem antes do CNPJ.")
+        self.pesq = ctk.StringVar(value=cfg["pesquisar"])
+        seg = ctk.CTkSegmentedButton(c, values=["CPF e CNPJ", "Só CNPJ", "Só CPF"], font=fonte(13),
+                                     selected_color=AZUL, command=self._salvar_pesq)
+        seg.set({"ambos": "CPF e CNPJ", "cnpj": "Só CNPJ", "cpf": "Só CPF"}[cfg["pesquisar"]])
+        seg.pack(anchor="w", padx=16, pady=(0, 14))
+        self.controles.append(seg)
+
+        c = self._cartao("Execução")
+        self._chave(c, "refazer_nao_encontrados", "Ao continuar, pesquisar de novo os “Não encontrado”")
+        self._chave(c, "rede_lenta", "Rede lenta: esperar o dobro do tempo pelas telas do FOCO")
+        self._chave(c, "fechar_abas", "Fechar as abas do FOCO depois de cada pesquisa")
+        f = ctk.CTkFrame(c, fg_color="transparent")
+        f.pack(anchor="w", padx=16, pady=(4, 14))
+        ctk.CTkLabel(f, text="Parar depois de", font=fonte(13), text_color=TEXTO).pack(side="left")
+        om = ctk.CTkOptionMenu(f, values=["2", "3", "5", "10"], width=70, font=fonte(13), fg_color=AZUL,
+                               command=lambda v: self._gravar(falhas_seguidas=int(v)))
+        om.set(str(cfg["falhas_seguidas"]))
+        om.pack(side="left", padx=8)
+        ctk.CTkLabel(f, text="falhas iguais seguidas", font=fonte(13), text_color=TEXTO).pack(side="left")
+        self.controles.append(om)
+
+        c = self._cartao("Ao terminar")
+        self._chave(c, "abrir_ao_terminar", "Abrir o resultado no Excel")
+        self._chave(c, "som_ao_terminar", "Tocar um aviso sonoro", ultimo=True)
+
+        c = self._cartao("Aparência")
+        tema = ctk.CTkSegmentedButton(c, values=["Claro", "Escuro", "Sistema"], font=fonte(13), selected_color=AZUL,
+                                      command=self._tema)
+        tema.set(cfg["tema"])
+        tema.pack(anchor="w", padx=16, pady=(0, 14))
+
+    def _cartao(self, titulo, sub=""):
+        c = Cartao(self, titulo)
+        c.pack(fill="x", padx=20, pady=6)
+        if sub:
+            ctk.CTkLabel(c, text=sub, font=fonte(12), text_color=SUAVE).pack(anchor="w", padx=16, pady=(0, 8))
+        return c
+
+    def _chave(self, c, chave, texto, ultimo=False):
+        v = ctk.BooleanVar(value=bool(self.app.cfg[chave]))
+        sw = ctk.CTkSwitch(c, text=texto, variable=v, font=fonte(13), progress_color=AZUL,
+                           command=lambda: self._gravar(**{chave: v.get()}))
+        sw.pack(anchor="w", padx=16, pady=(2, 14 if ultimo else 6))
+        self.controles.append(sw)
+
+    def _gravar(self, **kw):
+        self.app.cfg = config.gravar(**kw)
+
+    def _salvar_sit(self):
+        self._gravar(nao_acessar=[s for s, v in self.sit.items() if v.get()])
+
+    def _salvar_pesq(self, valor):
+        self._gravar(pesquisar={"CPF e CNPJ": "ambos", "Só CNPJ": "cnpj", "Só CPF": "cpf"}[valor])
+        if self.app.planilha:
+            self.app.telas["Consulta"].usar_planilha(self.app.planilha)
+
+    def _tema(self, valor):
+        self._gravar(tema=valor)
+        ctk.set_appearance_mode({"Claro": "light", "Escuro": "dark"}.get(valor, "system"))
+
+    def travar(self, rodando):
+        for w in self.controles:
+            w.configure(state="disabled" if rodando else "normal")
+
+
+# ===========================================================================
+class TelaVersoes(ctk.CTkScrollableFrame):
+
+    def __init__(self, app: App):
+        super().__init__(app.area, fg_color=FUNDO, corner_radius=0)
+        self.app = app
+        self.nova = None
+        ctk.CTkLabel(self, text="Versões", font=fonte(22, True), text_color=TEXTO).pack(anchor="w", padx=24, pady=(20, 10))
+        c = Cartao(self, f"Versão instalada: {A.versao_local()}")
+        c.pack(fill="x", padx=20, pady=6)
+        self.lbl = ctk.CTkLabel(c, text=f"O programa se atualiza pelo GitHub: {A.REPOSITORIO}", font=fonte(12),
+                                text_color=SUAVE, wraplength=820, justify="left")
+        self.lbl.pack(anchor="w", padx=16)
+        linha = ctk.CTkFrame(c, fg_color="transparent")
+        linha.pack(fill="x", padx=16, pady=14)
+        self.b = botao(linha, "Procurar atualização", self.procurar, width=220)
+        self.b.pack(side="left")
+        self.auto = ctk.BooleanVar(value=app.cfg["atualizar_sozinho"])
+        ctk.CTkSwitch(linha, text="Atualizar sozinho ao abrir o programa", variable=self.auto, font=fonte(13),
+                      progress_color=AZUL, command=lambda: config.gravar(atualizar_sozinho=self.auto.get())
+                      ).pack(side="left", padx=20)
+
+        c = Cartao(self, "Voltar para outra versão")
+        c.pack(fill="x", padx=20, pady=6)
+        ctk.CTkLabel(c, text="Planilhas, resultados e opções não mudam. Cada atualização guarda a versão anterior aqui.",
+                     font=fonte(12), text_color=SUAVE).pack(anchor="w", padx=16)
+        self.lista = ctk.CTkFrame(c, fg_color="transparent")
+        self.lista.pack(fill="x", padx=12, pady=(6, 14))
+
+        c = Cartao(self, "O que mudou")
+        c.pack(fill="x", padx=20, pady=(6, 20))
+        t = ctk.CTkTextbox(c, font=fonte(13), wrap="word", height=260, fg_color=("#fbfcfe", "#1a1d22"))
+        t.insert("1.0", A.novidades() or "Sem anotações.")
+        t.configure(state="disabled")
+        t.pack(fill="x", padx=16, pady=(0, 16))
+
+    def ao_mostrar(self):
+        if self.nova:
+            self.b.configure(text=f"Instalar a versão {self.nova.nome}")
+            self.lbl.configure(text=f"Há uma versão nova: {self.nova.nome}.", text_color=VERDE)
+        self._listar(A.backups())
+
+        def publicadas():
+            try:
+                return A.versoes_publicadas()
+            except A.ErroAtualizacao:
+                return []
+        self.app.tarefa(publicadas, lambda vs: self._listar(
+            A.backups() + [v for v in vs if v.numero != A.tupla(A.versao_local())]), lambda e: None)
+
+    def _listar(self, vs):
+        for w in self.lista.winfo_children():
+            w.destroy()
+        for v in vs[:15]:
+            f = ctk.CTkFrame(self.lista, fg_color=("#f6f8fb", "#262a31"), corner_radius=8)
+            f.pack(fill="x", pady=2)
+            ctk.CTkLabel(f, text=f"Versão {v.nome}", font=fonte(13, True), text_color=TEXTO).pack(side="left", padx=12, pady=6)
+            ctk.CTkLabel(f, text=v.notas if v.arquivo else "publicada no GitHub", font=fonte(12),
+                         text_color=SUAVE).pack(side="left", padx=8)
+            botao(f, "Usar esta", lambda v=v: self.instalar(v), "neutro", width=100, height=28).pack(side="right", padx=8)
+        if not vs:
+            ctk.CTkLabel(self.lista, text="Ainda não há outra versão.", font=fonte(12), text_color=SUAVE
+                         ).pack(anchor="w", padx=6, pady=6)
+
+    def procurar(self):
+        if self.nova:
+            return self.instalar(self.nova)
+        self.b.configure(state="disabled", text="Procurando...")
+
+        def pronto(v):
+            self.nova = v
+            self.b.configure(state="normal", text=f"Instalar a versão {v.nome}" if v else "Procurar atualização")
+            self.lbl.configure(text=f"Há uma versão nova: {v.nome}." if v else "Você já está na versão mais nova.",
+                               text_color=VERDE)
+
+        def erro(e):
+            self.b.configure(state="normal", text="Procurar atualização")
+            self.lbl.configure(text=str(e), text_color=VERMELHO)
+        self.app.tarefa(lambda: A.procurar(15), pronto, erro)
+
+    def instalar(self, v):
+        if self.app.executando:
+            self.app.avisar("Pare a consulta antes de trocar de versão.")
+            return
+        if not messagebox.askyesno(NOME_APP, f"Usar a versão {v.nome}?\n\nO programa vai fechar e abrir de novo.",
+                                   parent=self):
+            return
+        self.b.configure(state="disabled", text="Instalando...")
+
+        def pronto(_):
+            if A.tupla(v.nome) < A.tupla(__version__):
+                # Voltou de propósito: não reinstala a nova sozinho ao abrir
+                config.gravar(atualizar_sozinho=False)
+                messagebox.showinfo(NOME_APP, "A atualização automática foi desligada para manter esta versão. "
+                                    "Religue em Versões quando quiser.", parent=self)
+            else:
+                config.gravar(pular_versao="")
+            A.reiniciar()
+            self.app.destroy()
+
+        def erro(e):
+            self.b.configure(state="normal", text="Procurar atualização")
+            messagebox.showerror(NOME_APP, str(e), parent=self)
+        self.app.tarefa(lambda: A.instalar(v), pronto, erro)
+
+
+# ===========================================================================
+class TelaAjuda(ctk.CTkScrollableFrame):
+
+    PASSOS = (
+        "Clique em “Abrir Chrome” e faça o login no FOCO na janela que abrir.",
+        "Escolha a planilha. Ela precisa de uma coluna CPF e/ou CNPJ na primeira linha "
+        "(as outras colunas, como Mensagem e E-Mail, são ignoradas). Zeros à esquerda são completados.",
+        "Clique em Iniciar. Em cada linha o bot pesquisa o CPF e depois o CNPJ, lê a Situação Cadastral e entra "
+        "no cadastro, menos nas situações marcadas em Opções (Baixada e Suspensa).",
+        "O resultado (Log_Final.xlsx) fica na pasta da planilha, com as abas Resultado, Baixadas e Suspensas, e Resumo. "
+        "Ele é salvo a cada registro.",
+        "Para interromper, clique em “Parar e salvar”. Para continuar outro dia, escolha a mesma planilha "
+        "(sem mudar a ordem das linhas) e clique em Continuar.",
+    )
+
+    def __init__(self, app: App):
+        super().__init__(app.area, fg_color=FUNDO, corner_radius=0)
+        self.app = app
+        ctk.CTkLabel(self, text="Ajuda", font=fonte(22, True), text_color=TEXTO).pack(anchor="w", padx=24, pady=(20, 10))
+        c = Cartao(self, "Como usar")
+        c.pack(fill="x", padx=20, pady=6)
+        for i, p in enumerate(self.PASSOS, 1):
+            f = ctk.CTkFrame(c, fg_color="transparent")
+            f.pack(fill="x", padx=16, pady=4)
+            ctk.CTkLabel(f, text=str(i), width=24, height=24, corner_radius=12, fg_color=AZUL, text_color="white",
+                         font=fonte(12, True)).pack(side="left", anchor="n", padx=(0, 10))
+            ctk.CTkLabel(f, text=p, font=fonte(13), text_color=TEXTO, wraplength=780, justify="left").pack(side="left")
+        ctk.CTkFrame(c, height=10, fg_color="transparent").pack()
+
+        c = Cartao(self, "Ferramentas")
+        c.pack(fill="x", padx=20, pady=6)
+        for texto, sub, cmd in (
+            ("Mapear a tela do FOCO", "Se o bot não achar algum campo: abra a tela no Chrome do bot e clique aqui. "
+             "Gera o arquivo mapa_tela.txt para enviar ao suporte.", self.mapear),
+            ("Criar atalho na Área de Trabalho", "Abre o programa com dois cliques.", self.atalho),
+            ("Abrir a pasta de erros", "Fotos e listas de campos de cada erro da última planilha.", self.pasta_erros),
+            ("Abrir a pasta de configuração", "Opções, registros e versões anteriores deste computador.",
+             lambda: abrir_no_sistema(pasta_dados())),
+        ):
+            f = ctk.CTkFrame(c, fg_color="transparent")
+            f.pack(fill="x", padx=16, pady=6)
+            botao(f, texto, cmd, "neutro", width=260).pack(side="left")
+            ctk.CTkLabel(f, text=sub, font=fonte(12), text_color=SUAVE, wraplength=520, justify="left"
+                         ).pack(side="left", padx=14)
+        ctk.CTkFrame(c, height=8, fg_color="transparent").pack()
+
+    def mapear(self):
+        if self.app.executando:
+            self.app.avisar("Pare a consulta antes de mapear a tela.")
+            return
+        if not chrome.aberto():
+            self.app.avisar("Abra o Chrome do bot e deixe a tela do FOCO que quer mapear aberta.")
+            return
+        from ..mapear import mapear
+        saida = (Path(self.app.planilha).parent if self.app.planilha else pasta_dados()) / "mapa_tela.txt"
+
+        def pronto(total):
+            if total is None:
+                self.app.avisar("Nenhuma aba do FOCO aberta no Chrome do bot.")
+                return
+            self.app.avisar(f"Mapa gravado ({total} pontos encontrados na tela):\n{saida}\n\n"
+                            "Ele esconde CPF, CNPJ, telefone e e-mail, mas pode ter nomes de clientes. "
+                            "Confira antes de enviar.")
+            abrir_no_sistema(saida.parent)
+        self.app.tarefa(lambda: mapear(saida, chrome.PORTA), pronto)
+
+    def atalho(self):
+        vbs = RAIZ / "Criar atalho na Area de Trabalho.vbs"
+        if platform.system() != "Windows":
+            self.app.avisar("O atalho só pode ser criado no Windows.")
+            return
+        subprocess.Popen(["wscript.exe", str(vbs)])
+
+    def pasta_erros(self):
+        if self.app.planilha:
+            p = Path(self.app.planilha).parent / "erros_consulta"
+            if p.exists():
+                abrir_no_sistema(p)
+                return
+        self.app.avisar("Ainda não há erros registrados para a planilha escolhida.")
+
+
+def rodar():
+    App().mainloop()
+
+
+if __name__ == "__main__":
+    sys.exit(rodar())

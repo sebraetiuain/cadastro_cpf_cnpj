@@ -1,0 +1,10 @@
+runtime/
+runtime_antigo/
+__pycache__/
+*.pyc
+erros_consulta/
+Log_Final*.xlsx
+Log_Anterior*.xlsx
+~Log_gravando.xlsx
+mapa_tela.txt
+.venv/

@@ -1,0 +1,74 @@
+# Consulta CPF/CNPJ - FOCO
+
+Pesquisa cada CPF/CNPJ de uma planilha no FOCO (Salesforce), lê a **Situação Cadastral**
+e entra no cadastro, menos nas situações escolhidas (por padrão **Baixada** e **Suspensa**,
+que só são anotadas). Não preenche nem salva nada no cadastro.
+
+## Instalar (sem Python)
+
+1. Em **Code > Download ZIP**, baixe o projeto e extraia em uma pasta sua (por exemplo, Documentos).
+   Não use uma pasta de rede nem a pasta Downloads do navegador sem extrair.
+2. Dê dois cliques em **Criar atalho na Area de Trabalho.vbs**.
+3. Abra pelo atalho **Consulta CPF-CNPJ**. Na primeira vez, uma janela prepara o Python que vem
+   na pasta (`pacote_python`), sem internet e sem permissão de administrador. Leva cerca de 1 minuto.
+
+Precisa do **Google Chrome** instalado.
+
+## Usar
+
+1. **Abrir Chrome** e fazer o login no FOCO.
+2. **Escolher planilha**: colunas `CPF` e/ou `CNPJ` (ou `CPF/CNPJ`) na primeira linha. As outras
+   colunas são ignoradas. Zeros à esquerda são completados. Aceita `.xlsx`, `.xlsm` e `.csv`.
+3. **Iniciar**. Em cada linha, o CPF é pesquisado antes do CNPJ.
+
+**Parar e salvar** termina o registro atual e para. Para continuar, escolha a mesma planilha
+(sem mudar a ordem das linhas): o botão vira **Continuar**. Registros com erro são refeitos.
+
+## Resultado
+
+`Log_Final.xlsx`, na pasta da planilha, salvo a cada registro:
+
+| Aba | Conteúdo |
+| --- | --- |
+| Resultado | Linha, CPF/CNPJ, Tipo, Origem, Situação Cadastral, Baixada?, Acessou?, Status (com cores) |
+| Baixadas e Suspensas | Só essas situações |
+| Resumo | Totais |
+
+Erros geram uma foto e a lista de campos da tela em `erros_consulta`, ao lado da planilha.
+
+## Opções
+
+Situações que não entram no cadastro, pesquisar só CPF ou só CNPJ, refazer os "Não encontrado"
+ao continuar, rede lenta (espera o dobro), quantas falhas seguidas param o bot, fechar as abas do
+FOCO, abrir o resultado e tocar um aviso ao terminar, tema claro ou escuro.
+
+## Atualização
+
+O programa compara a versão instalada com a deste repositório (ao abrir ou em **Versões >
+Procurar atualização**) e baixa só os arquivos do programa. Cada atualização guarda a versão
+anterior, e dá para voltar em **Versões**. Se uma versão nova não abrir, a anterior volta sozinha.
+
+Para publicar uma versão:
+
+1. Suba `__version__` em `consulta/__init__.py` e anote em `NOVIDADES.md`.
+2. Faça o push na `main` (opcional: crie a tag `v1.2.3` para ela aparecer na lista de versões).
+
+Se mudar o `requirements.txt`, o programa instala as bibliotecas novas no Python da pasta
+(precisa de internet). Para trocar o próprio Python, rode `ferramentas/montar_pacote_python.sh`
+e mude `pacote_python/versao.txt`: os computadores preparam o Python de novo na próxima abertura,
+mas só recebem o pacote novo baixando o projeto de novo.
+
+## Arquivos
+
+| Arquivo | Papel |
+| --- | --- |
+| `Abrir Consulta CPF-CNPJ.vbs` | Abre o programa (prepara o Python na primeira vez) |
+| `Criar atalho na Area de Trabalho.vbs` | Cria o atalho |
+| `preparar.bat` | Junta e extrai o `pacote_python` em `runtime` |
+| `iniciar.py` | Atualização, proteção contra versão com defeito e abertura |
+| `consulta/foco.py` | Passos no FOCO com Playwright e tempos de espera |
+| `consulta/execucao.py` | Leitura, consulta, salvamento e continuação |
+| `consulta/interface/app.py` | Janela |
+| `consulta/atualizador.py` | Atualização pelo GitHub |
+
+Para desenvolver sem o pacote: `pip install -r requirements.txt` e `python iniciar.py --sem-atualizar`.

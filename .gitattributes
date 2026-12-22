@@ -1,0 +1,5 @@
+*.bat -text
+*.vbs -text
+pacote_python/* binary
+*.ico binary
+*.xlsx binary
