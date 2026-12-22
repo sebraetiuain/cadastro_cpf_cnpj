@@ -37,6 +37,23 @@ ser que você desligue "refazer os registros que deram erro" em **Opções**.
 
 Erros geram uma foto e a lista de campos da tela em `erros_consulta`, ao lado da planilha.
 
+## Cadastrar responsável (Representante)
+
+Planilha com `CPF` (responsável) e `CNPJ` (empresa) na mesma linha; `Telefone` é opcional
+(**Modelo** salva uma pronta). Para cada linha:
+
+1. **CPF**: pesquisa. Situação com "Óbito", Baixada ou Suspensa: para aqui. Se abrir o formulário
+   CPE (pessoa ainda sem cadastro no FOCO), completa só o que está vazio (Raça/Cor "Não informado",
+   telefone da planilha, autorizações de contato e endereço pelo CEP) e salva. Depois pesquisa de novo
+   para confirmar o cadastro.
+2. **CNPJ**: o mesmo (Baixada e Suspensa param).
+3. **Relacionamento**, na conta do CNPJ: Contatos Relacionados > Adicionar Relacionamento > Contato =
+   CPF > Contato Principal = Não > papel Representante > Salvar. "Relacionamento já existente" conta
+   como concluído.
+
+Cadastros que já existem no FOCO não são alterados. Resultado em `Log_Responsavel.xlsx`, com a situação
+e o que aconteceu com o CPF, o CNPJ e o relacionamento, a **etapa com problema** e a **mensagem do FOCO**.
+
 ## Atualizar PCD
 
 Na tela **Atualizar PCD**, escolha uma planilha com as colunas `CPF`, `PCD` (SIM ou NÃO) e `Tipo`
@@ -106,5 +123,6 @@ mas só recebem o pacote novo baixando o projeto de novo.
 | `consulta/atualizador.py` | Atualização pelo GitHub |
 | `consulta/gravador.py` | Gravação de passos e telas |
 | `consulta/pcd.py` | Atualização de PCD |
+| `consulta/responsavel.py` | Cadastro do responsável e relacionamento |
 
 Para desenvolver sem o pacote: `pip install -r requirements.txt` e `python iniciar.py --sem-atualizar`.

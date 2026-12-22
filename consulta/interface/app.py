@@ -22,6 +22,7 @@ from ..config import SITUACOES
 from ..documentos import ErroPlanilha
 from ..execucao import Avisos, Execucao
 from ..pcd import ExecucaoPCD
+from ..responsavel import ExecucaoResponsavel
 
 # ---------------------------------------------------------------------------
 # Cores (claro, escuro)
@@ -65,6 +66,20 @@ CONSULTA = Automacao(
     descrever_info=lambda i: (f"{i['linhas']} linhas · {i['cpfs']} CPF · {i['cnpjs']} CNPJ"
                               + (f" · {i['invalidos']} inválidos" if i["invalidos"] else "")
                               + f"\nColunas: {', '.join(i['colunas'])}"),
+)
+
+RESPONSAVEL = Automacao(
+    titulo="Cadastrar responsável (Representante) no CNPJ",
+    classe=ExecucaoResponsavel,
+    contadores=(("criado", "Relacionados", VERDE), ("ja_existia", "Já existiam", AZUL),
+                ("bloqueado", "Baixada/Suspensa/Óbito", LARANJA), ("nao_encontrado", "Não encontrados", CINZA),
+                ("erro", "Com erro", VERMELHO)),
+    dica_planilha="Colunas CPF (responsável) e CNPJ (empresa) na mesma linha; Telefone opcional",
+    modelo_arquivo="Modelo Responsavel.xlsx",
+    chave_cfg="ultima_planilha_resp",
+    descrever_info=lambda i: (f"{i['pares']} pares CPF/CNPJ"
+                              + (f" · {i['invalidos']} com problema" if i["invalidos"] else "")
+                              + ("" if i["telefone"] else "\nSem coluna Telefone (só usada em cadastro novo)")),
 )
 
 PCD = Automacao(
@@ -155,6 +170,7 @@ class App(ctk.CTk):
         self.telas = {
             "Consulta": TelaConsulta(self, CONSULTA),
             "Atualizar PCD": TelaConsulta(self, PCD),
+            "Cadastrar responsável": TelaConsulta(self, RESPONSAVEL),
             "Gravar passos": TelaGravar(self),
             "Opções": TelaOpcoes(self),
             "Versões": TelaVersoes(self),
@@ -166,7 +182,7 @@ class App(ctk.CTk):
         self.after(80, self._ler_fila)
         self.after(500, self._vigiar_chrome)
         self.after(1500, self._procurar_versao_em_silencio)
-        for nome in ("Consulta", "Atualizar PCD"):
+        for nome in ("Consulta", "Atualizar PCD", "Cadastrar responsável"):
             tela = self.telas[nome]
             ultima = self.cfg.get(tela.auto.chave_cfg, "")
             if ultima and os.path.exists(ultima):
@@ -182,7 +198,8 @@ class App(ctk.CTk):
         ctk.CTkLabel(lado, text=f"FOCO · Salesforce · v{__version__}", font=fonte(11),
                      text_color="#9fb3cf").pack(anchor="w", padx=22, pady=(2, 24))
         self.botoes_menu = {}
-        for nome in ("Consulta", "Atualizar PCD", "Gravar passos", "Opções", "Versões", "Ajuda"):
+        for nome in ("Consulta", "Cadastrar responsável", "Atualizar PCD", "Gravar passos", "Opções", "Versões",
+                     "Ajuda"):
             b = ctk.CTkButton(lado, text=f"   {nome}", anchor="w", height=42, corner_radius=8,
                               font=fonte(14, True), fg_color="transparent", hover_color="#1d3d66",
                               text_color="#dce6f5", command=lambda n=nome: self.mostrar(n))
@@ -798,7 +815,8 @@ class TelaOpcoes(ctk.CTkScrollableFrame):
                      text_color=SUAVE).pack(anchor="w", padx=24, pady=(0, 10))
 
         c = self._cartao("Situações que NÃO entram no cadastro",
-                         "O bot só anota no resultado. As demais situações ele acessa.")
+                         "O bot só anota no resultado. As demais situações ele acessa. No cadastro de responsável, "
+                         "vale para CPF e CNPJ, e CPF com Óbito também não entra.")
         self.sit = {}
         linha = ctk.CTkFrame(c, fg_color="transparent")
         linha.pack(anchor="w", padx=16, pady=(0, 14))
@@ -831,6 +849,10 @@ class TelaOpcoes(ctk.CTkScrollableFrame):
         om.pack(side="left", padx=8)
         ctk.CTkLabel(f, text="falhas iguais seguidas", font=fonte(13), text_color=TEXTO).pack(side="left")
         self.controles.append(om)
+
+        c = self._cartao("Cadastro de responsável")
+        self._chave(c, "resp_autorizar_contato", "No cadastro novo (formulário CPE), marcar como Sim as "
+                    "autorizações de WhatsApp, ligação e mensagem que estiverem vazias", ultimo=True)
 
         c = self._cartao("Atualização de PCD")
         self._chave(c, "pcd_remover_outros", "Deixar os tipos iguais aos da planilha (tira do FOCO os tipos que não "
@@ -867,7 +889,7 @@ class TelaOpcoes(ctk.CTkScrollableFrame):
         self._gravar(**{chave: valor})
         if chave in ("refazer_erros", "refazer_nao_encontrados"):
             # O botão Continuar (N) depende disso
-            for nome in ("Consulta", "Atualizar PCD"):
+            for nome in ("Consulta", "Atualizar PCD", "Cadastrar responsável"):
                 tela = self.app.telas[nome]
                 if tela.planilha and not self.app.executando:
                     tela.usar_planilha(tela.planilha)

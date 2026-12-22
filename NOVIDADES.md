@@ -1,5 +1,12 @@
 # Novidades
 
+## 1.3.0
+- Nova tela **Cadastrar responsável**: planilha com CPF (responsável) e CNPJ (empresa) na mesma linha. Pesquisa os dois, cadastra quem só está na base CPE e relaciona o CPF como Representante no CNPJ.
+- "Relacionamento já existente" conta como concluído.
+- Baixada e Suspensa (no CPF ou no CNPJ) e CPF com "Óbito" na situação: não entra e não relaciona.
+- Resultado em Log_Responsavel.xlsx, com a situação e o que aconteceu com o CPF, o CNPJ e o relacionamento, a etapa que deu problema e a mensagem do FOCO.
+- Opção: marcar como Sim as autorizações de contato vazias no cadastro novo.
+
 ## 1.2.1
 - Opção nova em Opções > Execução: "Ao continuar uma planilha, refazer os registros que deram erro". Desligada, quem deu erro fica como está e o bot segue só com o que falta (vale para a consulta e para o PCD).
 - Ao continuar, a pergunta mostra quantos registros com erro serão refeitos ou mantidos.

@@ -22,6 +22,8 @@ PADROES = {
     "ultima_planilha": "",
     "ultima_planilha_pcd": "",
     "pcd_remover_outros": True,
+    "ultima_planilha_resp": "",
+    "resp_autorizar_contato": True,
 }
 
 
