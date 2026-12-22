@@ -158,9 +158,11 @@ class ErroEtapa(Exception):
 # ---------------------------------------------------------------------------
 class FocoResponsavel(Foco):
 
-    def __init__(self, *a, autorizar_contato=True, **kw):
+    def __init__(self, *a, autorizar_contato=True, tentativas=2, espera=15, **kw):
         super().__init__(*a, **kw)
         self.autorizar_contato = autorizar_contato
+        self.tentativas = max(1, int(tentativas))
+        self.espera = float(espera)
         self.obs: list[str] = []
         self.tipo_atual = self.ultima_situacao = ""
 
@@ -593,6 +595,35 @@ class FocoResponsavel(Foco):
         except ErroPlaywright:
             pass
 
+    def _relacionar_tentando(self, cpf, cpf_novo):
+        """Um CPF recém-cadastrado demora a aparecer na busca de contatos: espera, recarrega e tenta de novo."""
+        for n in range(1, self.tentativas + 1):
+            self.log(" • Relacionar o CPF como Representante" + (f" (tentativa {n} de {self.tentativas})" if n > 1 else ""))
+            try:
+                rel = self._relacionar(cpf)
+                if n > 1:
+                    self.obs.append(f"relacionamento feito na {n}ª tentativa")
+                return rel
+            except ErroEtapa as e:
+                # Recusa do FOCO ao salvar (campo obrigatório etc.) não muda tentando de novo
+                if n == self.tentativas or (e.etapa == "salvar o relacionamento" and e.do_foco):
+                    if n > 1:
+                        e.mensagem += f" (tentei {n} vezes)"
+                    raise
+                espera = self.espera * (2 if cpf_novo else 1)
+                self.log(f"   não deu ({e.mensagem}). Esperando {espera:.0f}s, recarregando a página e tentando de novo")
+                self._cancelar_janela()
+                fim = time.time() + espera
+                while time.time() < fim:
+                    if self.parar and self.parar.is_set():
+                        raise
+                    self.pagina.wait_for_timeout(500)
+                try:
+                    self.pagina.reload(wait_until="domcontentloaded", timeout=60000)
+                except ErroPlaywright as erro:
+                    raise ErroEtapa("recarregar a conta do CNPJ", (str(erro).splitlines() or [""])[0]) from erro
+        raise ErroEtapa("relacionar", "sem tentativas")
+
     # ----------------------------------------------------------- tudo
     def processar_par(self, cpf, cnpj, telefone):
         self.obs = []
@@ -614,8 +645,7 @@ class FocoResponsavel(Foco):
             except Parar as p:
                 r["Situação CNPJ"], r["CNPJ no FOCO"] = self.ultima_situacao, "Não acessado"
                 return fim(p.status)
-            self.log(" • Relacionar o CPF como Representante")
-            rel = self._relacionar(cpf)
+            rel = self._relacionar_tentando(cpf, r["CPF no FOCO"] == "Cadastrado agora")
             r["Relacionamento"] = rel
             return fim("Concluído - relacionamento criado" if rel == "Criado"
                        else "Concluído - relacionamento já existia")
@@ -649,7 +679,8 @@ class ExecucaoResponsavel(Execucao):
 
     def criar_foco(self, **kw):
         return FocoResponsavel(**kw, nao_acessar=self.cfg.get("nao_acessar", ["Baixada", "Suspensa"]),
-                               autorizar_contato=self.cfg.get("resp_autorizar_contato", True))
+                               autorizar_contato=self.cfg.get("resp_autorizar_contato", True),
+                               tentativas=self.cfg.get("resp_tentativas", 2), espera=self.cfg.get("resp_espera", 15))
 
     def precisa_navegador(self, d):
         return not d.problema

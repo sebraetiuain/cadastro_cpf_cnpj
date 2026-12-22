@@ -49,7 +49,9 @@ Planilha com `CPF` (responsável) e `CNPJ` (empresa) na mesma linha; `Telefone` 
 2. **CNPJ**: o mesmo (Baixada e Suspensa param).
 3. **Relacionamento**, na conta do CNPJ: Contatos Relacionados > Adicionar Relacionamento > Contato =
    CPF > Contato Principal = Não > papel Representante > Salvar. "Relacionamento já existente" conta
-   como concluído.
+   como concluído. Se falhar (um CPF recém-cadastrado pode demorar a aparecer na busca de contatos),
+   espera, recarrega a página e tenta de novo: 2 tentativas com 15 s por padrão, o dobro quando o CPF
+   acabou de ser cadastrado (ajuste em **Opções**). Recusa do FOCO ao salvar não é repetida.
 
 Cadastros que já existem no FOCO não são alterados. Resultado em `Log_Responsavel.xlsx`, com a situação
 e o que aconteceu com o CPF, o CNPJ e o relacionamento, a **etapa com problema** e a **mensagem do FOCO**.

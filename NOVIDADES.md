@@ -1,5 +1,9 @@
 # Novidades
 
+## 1.3.1
+- Cadastrar responsável: se o relacionamento falhar (por exemplo, CPF recém-cadastrado que ainda não aparece na busca de contatos), o bot espera, recarrega a página do CNPJ e tenta de novo. Padrão: 2 tentativas com 15 s de espera (o dobro quando o CPF acabou de ser cadastrado); ajuste em Opções > Cadastro de responsável.
+- Quando der certo só na 2ª tentativa, isso fica anotado em Observações.
+
 ## 1.3.0
 - Nova tela **Cadastrar responsável**: planilha com CPF (responsável) e CNPJ (empresa) na mesma linha. Pesquisa os dois, cadastra quem só está na base CPE e relaciona o CPF como Representante no CNPJ.
 - "Relacionamento já existente" conta como concluído.

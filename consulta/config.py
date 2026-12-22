@@ -24,6 +24,8 @@ PADROES = {
     "pcd_remover_outros": True,
     "ultima_planilha_resp": "",
     "resp_autorizar_contato": True,
+    "resp_tentativas": 2,
+    "resp_espera": 15,
 }
 
 
