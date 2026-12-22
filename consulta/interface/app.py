@@ -118,6 +118,7 @@ class App(ctk.CTk):
         self.area.grid_columnconfigure(0, weight=1)
         self.telas = {
             "Consulta": TelaConsulta(self),
+            "Gravar passos": TelaGravar(self),
             "Opções": TelaOpcoes(self),
             "Versões": TelaVersoes(self),
             "Ajuda": TelaAjuda(self),
@@ -141,7 +142,7 @@ class App(ctk.CTk):
         ctk.CTkLabel(lado, text=f"FOCO · Salesforce · v{__version__}", font=fonte(11),
                      text_color="#9fb3cf").pack(anchor="w", padx=22, pady=(2, 24))
         self.botoes_menu = {}
-        for nome in ("Consulta", "Opções", "Versões", "Ajuda"):
+        for nome in ("Consulta", "Gravar passos", "Opções", "Versões", "Ajuda"):
             b = ctk.CTkButton(lado, text=f"   {nome}", anchor="w", height=42, corner_radius=8,
                               font=fonte(14, True), fg_color="transparent", hover_color="#1d3d66",
                               text_color="#dce6f5", command=lambda n=nome: self.mostrar(n))
@@ -202,6 +203,10 @@ class App(ctk.CTk):
     def executando(self):
         return self.execucao is not None
 
+    @property
+    def gravando(self):
+        return self.telas["Gravar passos"].gravacao is not None
+
     # ------------------------------------------------------------------
     def _vigiar_chrome(self):
         def ver():
@@ -222,6 +227,13 @@ class App(ctk.CTk):
         self.tarefa(lambda: A.procurar(8), achou, lambda e: None)
 
     def fechar(self):
+        if self.gravando:
+            if not messagebox.askyesno(NOME_APP, "A gravação está ligada.\n\nParar, salvar a gravação e fechar?",
+                                       parent=self):
+                return
+            self.fechando = True
+            self.telas["Gravar passos"].parar()
+            return
         if self.executando:
             if not messagebox.askyesno(NOME_APP, "A consulta está rodando.\n\nParar, salvar o que já foi feito e fechar?",
                                        parent=self):
@@ -467,6 +479,9 @@ class TelaConsulta(ctk.CTkFrame):
     def iniciar(self):
         if not self.app.planilha or self.app.executando:
             return
+        if self.app.gravando:
+            self.app.avisar("Pare a gravação de passos antes de iniciar a consulta.")
+            return
         if not chrome.aberto():
             if not messagebox.askyesno(NOME_APP, "O Chrome do bot não está aberto.\n\nAbrir agora e começar? "
                                        "Se o FOCO pedir login, faça o login: o bot espera.", parent=self):
@@ -554,6 +569,176 @@ class TelaConsulta(ctk.CTkFrame):
 
     def abrir_pasta(self):
         abrir_no_sistema(Path(self.app.planilha).parent if self.app.planilha else Path.home())
+
+
+# ===========================================================================
+class TelaGravar(ctk.CTkFrame):
+    """Grava o que você faz no Chrome do bot, para montar o próximo script."""
+
+    def __init__(self, app: App):
+        super().__init__(app.area, fg_color=FUNDO, corner_radius=0)
+        self.app = app
+        self.gravacao = None
+        self.ultimo_zip = None
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(2, weight=1)
+        ctk.CTkLabel(self, text="Gravar passos para um novo script", font=fonte(22, True), text_color=TEXTO
+                     ).grid(row=0, column=0, sticky="w", padx=24, pady=(20, 4))
+
+        c = Cartao(self)
+        c.grid(row=1, column=0, sticky="ew", padx=20, pady=6)
+        ctk.CTkLabel(c, text="Faça a tarefa uma vez no Chrome do bot, com um registro de exemplo. O programa anota cada "
+                     "clique, o que você digita ou escolhe, as teclas Enter/Tab/Esc e as páginas abertas, e guarda os "
+                     "campos, botões e a foto de cada tela. Senhas nunca são gravadas. Nada é clicado ou alterado pelo "
+                     "programa.", font=fonte(12), text_color=SUAVE, wraplength=860, justify="left"
+                     ).pack(anchor="w", padx=16, pady=(14, 8))
+        linha = ctk.CTkFrame(c, fg_color="transparent")
+        linha.pack(fill="x", padx=16, pady=4)
+        ctk.CTkLabel(linha, text="Nome da gravação", font=fonte(13), text_color=TEXTO).pack(side="left")
+        self.nome = ctk.CTkEntry(linha, width=320, font=fonte(13), placeholder_text="ex.: atualizar porte da empresa")
+        self.nome.pack(side="left", padx=10)
+        self.esconder = ctk.BooleanVar(value=True)
+        self.fotos = ctk.BooleanVar(value=True)
+        self.sw1 = ctk.CTkSwitch(linha, text="Esconder CPF, CNPJ, telefone e e-mail", variable=self.esconder,
+                                 font=fonte(13), progress_color=AZUL)
+        self.sw1.pack(side="left", padx=14)
+        self.sw2 = ctk.CTkSwitch(linha, text="Guardar fotos das telas", variable=self.fotos, font=fonte(13),
+                                 progress_color=AZUL)
+        self.sw2.pack(side="left")
+
+        botoes = ctk.CTkFrame(c, fg_color="transparent")
+        botoes.pack(fill="x", padx=16, pady=(10, 14))
+        self.b_iniciar = botao(botoes, "Começar a gravar", self.iniciar, "vermelho", width=170)
+        self.b_iniciar.pack(side="left")
+        self.b_pausar = botao(botoes, "Pausar", self.pausar, "neutro", width=110, state="disabled")
+        self.b_pausar.pack(side="left", padx=8)
+        self.b_tela = botao(botoes, "Guardar esta tela", self.capturar, "neutro", width=160, state="disabled")
+        self.b_tela.pack(side="left")
+        self.b_parar = botao(botoes, "Parar e salvar", self.parar, "azul", width=150, state="disabled")
+        self.b_parar.pack(side="left", padx=8)
+        self.lbl_estado = ctk.CTkLabel(botoes, text="", font=fonte(13, True), text_color=VERMELHO)
+        self.lbl_estado.pack(side="left", padx=10)
+
+        c2 = Cartao(self)
+        c2.grid(row=2, column=0, sticky="nsew", padx=20, pady=(6, 20))
+        c2.grid_columnconfigure(0, weight=1)
+        c2.grid_rowconfigure(1, weight=1)
+        nota = ctk.CTkFrame(c2, fg_color="transparent")
+        nota.grid(row=0, column=0, sticky="ew", padx=16, pady=(14, 6))
+        self.txt_nota = ctk.CTkEntry(nota, font=fonte(13), placeholder_text="Anotação para explicar o passo "
+                                     "(ex.: aqui escolho a linha do CNPJ da planilha) e Enter")
+        self.txt_nota.pack(side="left", fill="x", expand=True)
+        self.txt_nota.bind("<Return>", lambda e: self.anotar())
+        self.b_nota = botao(nota, "Anotar", self.anotar, "neutro", width=90, state="disabled")
+        self.b_nota.pack(side="left", padx=(8, 0))
+        self.lista = ctk.CTkTextbox(c2, font=ctk.CTkFont(family="Consolas", size=12), wrap="word",
+                                    fg_color=("#fbfcfe", "#1a1d22"), border_width=1, border_color=BORDA)
+        self.lista.grid(row=1, column=0, sticky="nsew", padx=16, pady=6)
+        self.lista.configure(state="disabled")
+        baixo = ctk.CTkFrame(c2, fg_color="transparent")
+        baixo.grid(row=2, column=0, sticky="ew", padx=16, pady=(0, 14))
+        self.b_abrir = botao(baixo, "Abrir a gravação", self.abrir_gravacao, "neutro", state="disabled")
+        self.b_abrir.pack(side="left")
+        botao(baixo, "Pasta das gravações", lambda: abrir_no_sistema(self.pasta()), "neutro").pack(side="left", padx=8)
+        self.lbl_saida = ctk.CTkLabel(baixo, text="", font=fonte(12), text_color=SUAVE, wraplength=560, justify="left")
+        self.lbl_saida.pack(side="left", padx=8)
+
+    @staticmethod
+    def pasta():
+        p = pasta_dados() / "gravacoes"
+        p.mkdir(exist_ok=True)
+        return p
+
+    def escrever(self, texto):
+        self.lista.configure(state="normal")
+        self.lista.insert("end", f"{texto}\n")
+        self.lista.see("end")
+        self.lista.configure(state="disabled")
+
+    def _botoes(self, gravando):
+        self.b_iniciar.configure(state="disabled" if gravando else "normal")
+        for b in (self.b_pausar, self.b_tela, self.b_parar, self.b_nota):
+            b.configure(state="normal" if gravando else "disabled")
+        for w in (self.sw1, self.sw2, self.nome):
+            w.configure(state="disabled" if gravando else "normal")
+        self.b_pausar.configure(text="Pausar")
+        self.b_parar.configure(text="Parar e salvar")
+        self.lbl_estado.configure(text="● Gravando" if gravando else "")
+
+    def iniciar(self):
+        if self.app.executando:
+            self.app.avisar("Pare a consulta antes de gravar passos: os dois usam o Chrome do bot.")
+            return
+        if not chrome.aberto():
+            if not messagebox.askyesno(NOME_APP, "O Chrome do bot não está aberto. Abrir agora?\n\n"
+                                       "Faça o login antes de começar a gravar.", parent=self):
+                return
+            if not chrome.abrir():
+                self.app.avisar("O Chrome não abriu a tempo. Tente de novo.")
+                return
+        from ..gravador import Gravacao
+        self.lista.configure(state="normal")
+        self.lista.delete("1.0", "end")
+        self.lista.configure(state="disabled")
+        g = Gravacao(self.nome.get(), self.pasta(), chrome.PORTA, self.esconder.get(), self.fotos.get(),
+                     ao_passo=lambda t: self.app.na_tela(self.escrever, t))
+        self.gravacao = g
+        self._botoes(True)
+        self.lbl_saida.configure(text="")
+
+        def fim(arquivo):
+            self.gravacao = None
+            self._botoes(False)
+            self.ultimo_zip = arquivo
+            self.b_abrir.configure(state="normal")
+            self.escrever(f"\nGravação salva: {arquivo}")
+            self.lbl_saida.configure(text=f"Envie o arquivo {Path(arquivo).name} para montar o script.")
+            if self.app.fechando:
+                self.app.destroy()
+                return
+            if not self.esconder.get() or self.fotos.get():
+                self.app.avisar("Gravação salva. Antes de enviar, confira o arquivo: as fotos e os nomes nas telas "
+                                "podem ter dados de clientes.")
+            abrir_no_sistema(Path(arquivo).parent)
+
+        def erro(e):
+            self.gravacao = None
+            self._botoes(False)
+            self.escrever(f"Erro: {e}")
+            if self.app.fechando:
+                self.app.destroy()
+                return
+            self.app.avisar(f"A gravação parou: {e}")
+        self.app.tarefa(g.rodar, fim, erro)
+
+    def pausar(self):
+        if not self.gravacao:
+            return
+        pausado = self.b_pausar.cget("text") == "Pausar"
+        self.gravacao.pausar(pausado)
+        self.b_pausar.configure(text="Continuar" if pausado else "Pausar")
+        self.lbl_estado.configure(text="❚❚ Pausado" if pausado else "● Gravando",
+                                  text_color=LARANJA if pausado else VERMELHO)
+
+    def capturar(self):
+        if self.gravacao:
+            self.gravacao.capturar()
+
+    def anotar(self):
+        texto = self.txt_nota.get().strip()
+        if self.gravacao and texto:
+            self.gravacao.anotar(texto)
+            self.txt_nota.delete(0, "end")
+
+    def parar(self):
+        if self.gravacao:
+            self.gravacao.parar()
+            self.b_parar.configure(state="disabled", text="Salvando...")
+
+    def abrir_gravacao(self):
+        if self.ultimo_zip:
+            md = Path(self.ultimo_zip).with_suffix("") / "passos.md"
+            abrir_no_sistema(md if md.exists() else Path(self.ultimo_zip).parent)
 
 
 # ===========================================================================
@@ -788,6 +973,8 @@ class TelaAjuda(ctk.CTkScrollableFrame):
              "Gera o arquivo mapa_tela.txt para enviar ao suporte.", self.mapear),
             ("Criar atalho na Área de Trabalho", "Abre o programa com dois cliques.", self.atalho),
             ("Abrir a pasta de erros", "Fotos e listas de campos de cada erro da última planilha.", self.pasta_erros),
+            ("Gravar passos para um novo script", "Anota tudo o que você faz no Chrome do bot e as telas visitadas.",
+             lambda: self.app.mostrar("Gravar passos")),
             ("Abrir a pasta de configuração", "Opções, registros e versões anteriores deste computador.",
              lambda: abrir_no_sistema(pasta_dados())),
         ):

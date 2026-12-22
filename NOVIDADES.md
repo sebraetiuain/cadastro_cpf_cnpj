@@ -1,5 +1,10 @@
 # Novidades
 
+## 1.1.0
+- Nova tela **Gravar passos**: anota tudo o que você faz no Chrome do bot (cliques, o que digita ou escolhe, Enter/Tab/Esc, páginas abertas) e guarda os campos, botões, estrutura e foto de cada tela. Gera um .zip para montar o próximo script.
+- Senhas nunca são gravadas. Por padrão, CPF, CNPJ, telefone e e-mail viram marcadores como [CNPJ, só números].
+- Botões para pausar, guardar a tela atual e escrever anotações durante a gravação.
+
 ## 1.0.0
 - Abre por atalho, sem precisar de Python instalado: o Python vem na pasta (pacote_python) e é preparado sozinho na primeira vez.
 - Atualização pelo GitHub (botão em Versões ou sozinho ao abrir), com volta para a versão anterior.

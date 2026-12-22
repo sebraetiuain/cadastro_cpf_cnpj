@@ -36,6 +36,21 @@ Precisa do **Google Chrome** instalado.
 
 Erros geram uma foto e a lista de campos da tela em `erros_consulta`, ao lado da planilha.
 
+## Gravar passos (para um novo script)
+
+Na tela **Gravar passos**, clique em **Começar a gravar** e faça a tarefa uma vez no Chrome do bot,
+com um registro de exemplo. São anotados os cliques, o que você digita ou escolhe, as teclas
+Enter/Tab/Esc e as páginas abertas. A cada tela nova ficam guardados os campos e botões visíveis
+(com uma sugestão de como localizar cada um), a estrutura da página e uma foto.
+
+- **Anotar**: explique o passo com suas palavras (ex.: "aqui escolho a linha do CNPJ da planilha").
+- **Guardar esta tela**: guarda a tela atual, por exemplo quando abre uma janela.
+- **Parar e salvar**: gera `passos.md`, `passos.json`, a pasta `paginas` e um `.zip` em
+  `%APPDATA%\ConsultaCPFCNPJ\gravacoes`.
+
+Senhas nunca são gravadas. Com **Esconder CPF, CNPJ, telefone e e-mail** (ligado por padrão), esses
+dados viram marcadores. Nomes de clientes e as fotos não são escondidos: confira antes de enviar.
+
 ## Opções
 
 Situações que não entram no cadastro, pesquisar só CPF ou só CNPJ, refazer os "Não encontrado"
@@ -70,5 +85,6 @@ mas só recebem o pacote novo baixando o projeto de novo.
 | `consulta/execucao.py` | Leitura, consulta, salvamento e continuação |
 | `consulta/interface/app.py` | Janela |
 | `consulta/atualizador.py` | Atualização pelo GitHub |
+| `consulta/gravador.py` | Gravação de passos e telas |
 
 Para desenvolver sem o pacote: `pip install -r requirements.txt` e `python iniciar.py --sem-atualizar`.
