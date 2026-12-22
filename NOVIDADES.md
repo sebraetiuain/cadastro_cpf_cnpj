@@ -1,5 +1,12 @@
 # Novidades
 
+## 1.2.0
+- Nova tela **Atualizar PCD**: lê uma planilha com CPF, PCD (SIM/NÃO) e Tipo, pesquisa cada CPF no FOCO e ajusta "Pessoa com deficiência" e "Deficiência" (Física/Motora, Visual, Auditiva, Transtorno do Espectro Autista (TEA), Intelectual). Vários tipos: separe por ponto e vírgula.
+- Só salva quando muda algo: quem já está correto não é editado. Cadastro só na base CPE não é criado.
+- Resultado em Log_PCD.xlsx com o antes e o depois de cada pessoa, e a aba "Para conferir".
+- Planilha modelo com listas para PCD e Tipo (botão Modelo).
+- Opção: deixar os tipos iguais aos da planilha (tira os que não estão nela) ou só acrescentar.
+
 ## 1.1.0
 - Nova tela **Gravar passos**: anota tudo o que você faz no Chrome do bot (cliques, o que digita ou escolhe, Enter/Tab/Esc, páginas abertas) e guarda os campos, botões, estrutura e foto de cada tela. Gera um .zip para montar o próximo script.
 - Senhas nunca são gravadas. Por padrão, CPF, CNPJ, telefone e e-mail viram marcadores como [CNPJ, só números].

@@ -36,6 +36,24 @@ Precisa do **Google Chrome** instalado.
 
 Erros geram uma foto e a lista de campos da tela em `erros_consulta`, ao lado da planilha.
 
+## Atualizar PCD
+
+Na tela **Atualizar PCD**, escolha uma planilha com as colunas `CPF`, `PCD` (SIM ou NÃO) e `Tipo`
+(o botão **Modelo** salva uma pronta, com listas). O tipo é escrito como no FOCO: Física/Motora,
+Visual, Auditiva, Transtorno do Espectro Autista (TEA) ou Intelectual; vários tipos separados por `;`.
+
+Para cada CPF: pesquisa, abre o cadastro, clica no lápis de "Pessoa com deficiência", escolhe Sim
+ou Não, passa os tipos para "Escolhidos" em "Deficiência" (um por vez) e salva. Por padrão, os
+tipos ficam iguais aos da planilha (em **Opções** dá para só acrescentar).
+
+- Quem já está correto não é editado ("Já estava correto").
+- Pessoa só na base CPE (sem cadastro no FOCO) não é criada.
+- Linhas com CPF inválido, PCD vazio ou tipo não reconhecido não são tocadas.
+- Se o FOCO recusar o salvamento, a mensagem dele vai para o resultado e a edição é cancelada.
+
+Resultado em `Log_PCD.xlsx`, na pasta da planilha, com "Antes no FOCO" e "Depois no FOCO".
+Também continua de onde parou.
+
 ## Gravar passos (para um novo script)
 
 Na tela **Gravar passos**, clique em **Começar a gravar** e faça a tarefa uma vez no Chrome do bot,
@@ -86,5 +104,6 @@ mas só recebem o pacote novo baixando o projeto de novo.
 | `consulta/interface/app.py` | Janela |
 | `consulta/atualizador.py` | Atualização pelo GitHub |
 | `consulta/gravador.py` | Gravação de passos e telas |
+| `consulta/pcd.py` | Atualização de PCD |
 
 Para desenvolver sem o pacote: `pip install -r requirements.txt` e `python iniciar.py --sem-atualizar`.

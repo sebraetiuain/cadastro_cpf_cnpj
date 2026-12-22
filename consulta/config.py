@@ -19,6 +19,8 @@ PADROES = {
     "som_ao_terminar": True,
     "tema": "Claro",
     "ultima_planilha": "",
+    "ultima_planilha_pcd": "",
+    "pcd_remover_outros": True,
 }
 
 

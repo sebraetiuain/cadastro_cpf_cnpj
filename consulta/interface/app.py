@@ -10,7 +10,9 @@ import sys
 import threading
 import time
 import traceback
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
@@ -19,6 +21,7 @@ from .. import NOME_APP, RAIZ, __version__, atualizador as A, chrome, config, pa
 from ..config import SITUACOES
 from ..documentos import ErroPlanilha
 from ..execucao import Avisos, Execucao
+from ..pcd import ExecucaoPCD
 
 # ---------------------------------------------------------------------------
 # Cores (claro, escuro)
@@ -36,12 +39,45 @@ VERMELHO = ("#c5221f", "#ea4335")
 LARANJA = ("#b06000", "#f29900")
 CINZA = ("#8a94a6", "#5f6673")
 
-CONTADORES = (
-    ("baixada", "Baixadas", VERMELHO),
-    ("suspensa", "Suspensas", LARANJA),
-    ("acessado", "Acessados", VERDE),
-    ("nao_encontrado", "Não encontrados", AZUL),
-    ("erro", "Com erro", CINZA),
+
+
+@dataclass
+class Automacao:
+    """O que muda entre as telas de execução (consulta, PCD...)."""
+    titulo: str
+    classe: type
+    contadores: tuple
+    dica_planilha: str
+    modelo_arquivo: str
+    chave_cfg: str
+    descrever_info: Callable[[dict], str]
+
+
+CONSULTA = Automacao(
+    titulo="Consulta de situação cadastral",
+    classe=Execucao,
+    contadores=(("baixada", "Baixadas", VERMELHO), ("suspensa", "Suspensas", LARANJA),
+                ("acessado", "Acessados", VERDE), ("nao_encontrado", "Não encontrados", AZUL),
+                ("erro", "Com erro", CINZA)),
+    dica_planilha="Colunas CPF e/ou CNPJ (.xlsx ou .csv)",
+    modelo_arquivo="Base Modelo.xlsx",
+    chave_cfg="ultima_planilha",
+    descrever_info=lambda i: (f"{i['linhas']} linhas · {i['cpfs']} CPF · {i['cnpjs']} CNPJ"
+                              + (f" · {i['invalidos']} inválidos" if i["invalidos"] else "")
+                              + f"\nColunas: {', '.join(i['colunas'])}"),
+)
+
+PCD = Automacao(
+    titulo="Atualizar Pessoa com deficiência (PCD)",
+    classe=ExecucaoPCD,
+    contadores=(("atualizado", "Atualizados", VERDE), ("ja_correto", "Já corretos", AZUL),
+                ("nao_encontrado", "Não encontrados", LARANJA), ("invalido", "Problema na planilha", CINZA),
+                ("erro", "Com erro", VERMELHO)),
+    dica_planilha="Colunas CPF, PCD (SIM/NÃO) e Tipo (.xlsx ou .csv)",
+    modelo_arquivo="Modelo PCD.xlsx",
+    chave_cfg="ultima_planilha_pcd",
+    descrever_info=lambda i: (f"{i['linhas']} linhas · {i['sim']} SIM · {i['nao']} NÃO"
+                              + (f" · {i['invalidos']} com problema" if i["invalidos"] else "")),
 )
 
 
@@ -117,7 +153,8 @@ class App(ctk.CTk):
         self.area.grid_rowconfigure(0, weight=1)
         self.area.grid_columnconfigure(0, weight=1)
         self.telas = {
-            "Consulta": TelaConsulta(self),
+            "Consulta": TelaConsulta(self, CONSULTA),
+            "Atualizar PCD": TelaConsulta(self, PCD),
             "Gravar passos": TelaGravar(self),
             "Opções": TelaOpcoes(self),
             "Versões": TelaVersoes(self),
@@ -129,8 +166,11 @@ class App(ctk.CTk):
         self.after(80, self._ler_fila)
         self.after(500, self._vigiar_chrome)
         self.after(1500, self._procurar_versao_em_silencio)
-        if self.cfg["ultima_planilha"] and os.path.exists(self.cfg["ultima_planilha"]):
-            self.after(300, lambda: self.telas["Consulta"].usar_planilha(self.cfg["ultima_planilha"]))
+        for nome in ("Consulta", "Atualizar PCD"):
+            tela = self.telas[nome]
+            ultima = self.cfg.get(tela.auto.chave_cfg, "")
+            if ultima and os.path.exists(ultima):
+                self.after(300, lambda tela=tela, ultima=ultima: tela.usar_planilha(ultima))
 
     # ------------------------------------------------------------------
     def _lateral(self):
@@ -142,7 +182,7 @@ class App(ctk.CTk):
         ctk.CTkLabel(lado, text=f"FOCO · Salesforce · v{__version__}", font=fonte(11),
                      text_color="#9fb3cf").pack(anchor="w", padx=22, pady=(2, 24))
         self.botoes_menu = {}
-        for nome in ("Consulta", "Gravar passos", "Opções", "Versões", "Ajuda"):
+        for nome in ("Consulta", "Atualizar PCD", "Gravar passos", "Opções", "Versões", "Ajuda"):
             b = ctk.CTkButton(lado, text=f"   {nome}", anchor="w", height=42, corner_radius=8,
                               font=fonte(14, True), fg_color="transparent", hover_color="#1d3d66",
                               text_color="#dce6f5", command=lambda n=nome: self.mostrar(n))
@@ -247,14 +287,15 @@ class App(ctk.CTk):
 
 # ===========================================================================
 class AvisosTela(Avisos):
-    def __init__(self, app: App):
+    def __init__(self, app: App, tela):
         self.app = app
+        self.tela = tela
 
     def log(self, texto, tipo=""):
-        self.app.na_tela(self.app.telas["Consulta"].log, texto, tipo)
+        self.app.na_tela(self.tela.log, texto, tipo)
 
     def progresso(self, feitos, total, contagem, restante):
-        self.app.na_tela(self.app.telas["Consulta"].progresso, feitos, total, contagem, restante)
+        self.app.na_tela(self.tela.progresso, feitos, total, contagem, restante)
 
     def perguntar(self, titulo, texto):
         resp, ok = {}, threading.Event()
@@ -272,13 +313,15 @@ class AvisosTela(Avisos):
 # ===========================================================================
 class TelaConsulta(ctk.CTkFrame):
 
-    def __init__(self, app: App):
+    def __init__(self, app: App, auto: Automacao):
         super().__init__(app.area, fg_color=FUNDO, corner_radius=0)
         self.app = app
+        self.auto = auto
+        self.planilha = ""
         self.grid_columnconfigure((0, 1, 2), weight=1, uniform="passos")
         self.grid_rowconfigure(2, weight=1)
 
-        ctk.CTkLabel(self, text="Consulta de situação cadastral", font=fonte(22, True), text_color=TEXTO
+        ctk.CTkLabel(self, text=auto.titulo, font=fonte(22, True), text_color=TEXTO
                      ).grid(row=0, column=0, columnspan=3, sticky="w", padx=24, pady=(20, 10))
 
         # 1 Chrome -------------------------------------------------------
@@ -296,7 +339,7 @@ class TelaConsulta(ctk.CTkFrame):
         self.lbl_arq = ctk.CTkLabel(c2, text="Nenhuma planilha escolhida", font=fonte(13, True),
                                     text_color=TEXTO, wraplength=260, justify="left")
         self.lbl_arq.pack(anchor="w", padx=16)
-        self.lbl_info = ctk.CTkLabel(c2, text="Colunas CPF e/ou CNPJ (.xlsx ou .csv)", font=fonte(12),
+        self.lbl_info = ctk.CTkLabel(c2, text=auto.dica_planilha, font=fonte(12),
                                      text_color=SUAVE, wraplength=260, justify="left")
         self.lbl_info.pack(anchor="w", padx=16, pady=(0, 10))
         l2 = ctk.CTkFrame(c2, fg_color="transparent")
@@ -337,7 +380,7 @@ class TelaConsulta(ctk.CTkFrame):
         chips = ctk.CTkFrame(c4, fg_color="transparent")
         chips.grid(row=2, column=0, sticky="ew", padx=12, pady=(12, 6))
         self.chips = {}
-        for chave, nome, cor in CONTADORES:
+        for chave, nome, cor in auto.contadores:
             f = ctk.CTkFrame(chips, fg_color=("#f6f8fb", "#262a31"), corner_radius=8)
             f.pack(side="left", padx=4, fill="x", expand=True)
             n = ctk.CTkLabel(f, text="0", font=fonte(20, True), text_color=cor)
@@ -395,7 +438,8 @@ class TelaConsulta(ctk.CTkFrame):
         self.lbl_tempo.configure(text=f"Faltam cerca de {tempo_legivel(restante)}" if restante else "")
         for chave, lbl in self.chips.items():
             lbl.configure(text=str(contagem.get(chave, 0)))
-        if self.app.execucao and Path(self.app.execucao.caminho_log).exists():
+        if self.app.execucao and type(self.app.execucao) is self.auto.classe \
+                and Path(self.app.execucao.caminho_log).exists():
             self.b_resultado.configure(state="normal")
 
     def estado_chrome(self, aberto):
@@ -421,7 +465,7 @@ class TelaConsulta(ctk.CTkFrame):
         self.app.tarefa(chrome.abrir, fim, erro)
 
     def escolher(self):
-        inicial = os.path.dirname(self.app.cfg["ultima_planilha"]) or str(Path.home())
+        inicial = os.path.dirname(self.app.cfg.get(self.auto.chave_cfg, "")) or str(Path.home())
         arq = filedialog.askopenfilename(parent=self, title="Escolha a planilha", initialdir=inicial,
                                          filetypes=[("Planilhas", "*.xlsx *.xlsm *.csv"), ("Todos", "*.*")])
         if arq:
@@ -430,23 +474,21 @@ class TelaConsulta(ctk.CTkFrame):
     def usar_planilha(self, arq):
         if self.app.executando:
             return
+        self.planilha = arq
         self.app.planilha = arq
-        self.app.cfg = config.gravar(ultima_planilha=arq)
+        self.app.cfg = config.gravar(**{self.auto.chave_cfg: arq})
         self.lbl_arq.configure(text=Path(arq).name)
         self.lbl_info.configure(text="Lendo...")
         self.b_iniciar.configure(state="disabled")
 
         def ler():
-            return Execucao(arq, self.app.cfg).previa()
+            return self.auto.classe(arq, self.app.cfg).previa()
 
         def pronto(r):
             info, feitos, total = r
-            self.lbl_info.configure(
-                text=f"{info['linhas']} linhas · {info['cpfs']} CPF · {info['cnpjs']} CNPJ"
-                     + (f" · {info['invalidos']} inválidos" if info["invalidos"] else "")
-                     + f"\nColunas: {', '.join(info['colunas'])}", text_color=SUAVE)
+            self.lbl_info.configure(text=self.auto.descrever_info(info), text_color=SUAVE)
             if not total:
-                self.lbl_c3.configure(text="Nenhum CPF/CNPJ para pesquisar com as opções atuais.", text_color=VERMELHO)
+                self.lbl_c3.configure(text="Nenhum registro para processar com as opções atuais.", text_color=VERMELHO)
                 return
             if 0 < feitos < total:
                 self.lbl_c3.configure(text=f"Já existe resultado: {feitos} de {total} feitos. "
@@ -456,10 +498,10 @@ class TelaConsulta(ctk.CTkFrame):
                 self.lbl_c3.configure(text=f"Esta planilha já foi concluída ({total} registros).", text_color=VERDE)
                 self.b_iniciar.configure(text="Iniciar")
             else:
-                self.lbl_c3.configure(text=f"{total} CPF/CNPJ para pesquisar.", text_color=SUAVE)
+                self.lbl_c3.configure(text=f"{total} registros para processar.", text_color=SUAVE)
                 self.b_iniciar.configure(text="Iniciar")
             self.b_iniciar.configure(state="normal")
-            log = Path(arq).with_name("Log_Final.xlsx")
+            log = Path(arq).with_name(self.auto.classe.MODELO.nome_arquivo)
             self.b_resultado.configure(state="normal" if log.exists() else "disabled")
 
         def erro(e):
@@ -469,15 +511,17 @@ class TelaConsulta(ctk.CTkFrame):
 
     def salvar_modelo(self):
         destino = filedialog.asksaveasfilename(parent=self, title="Salvar planilha modelo",
-                                               initialfile="Modelo consulta CPF CNPJ.xlsx", defaultextension=".xlsx",
+                                               initialfile=self.auto.modelo_arquivo, defaultextension=".xlsx",
                                                filetypes=[("Excel", "*.xlsx")])
         if destino:
-            shutil.copyfile(RAIZ / "Base Modelo.xlsx", destino)
+            shutil.copyfile(RAIZ / self.auto.modelo_arquivo, destino)
             abrir_no_sistema(destino)
 
     # ------------------------------------------------------------------
     def iniciar(self):
-        if not self.app.planilha or self.app.executando:
+        if not self.planilha or self.app.executando:
+            if self.app.executando:
+                self.app.avisar("Outra automação está rodando. Pare-a antes de começar esta.")
             return
         if self.app.gravando:
             self.app.avisar("Pare a gravação de passos antes de iniciar a consulta.")
@@ -487,10 +531,10 @@ class TelaConsulta(ctk.CTkFrame):
                                        "Se o FOCO pedir login, faça o login: o bot espera.", parent=self):
                 return
         self.app.cfg = config.ler()
-        ex = Execucao(self.app.planilha, self.app.cfg, AvisosTela(self.app))
+        ex = self.auto.classe(self.planilha, self.app.cfg, AvisosTela(self.app, self))
         self.app.execucao = ex
         self._travar(True)
-        self.log("Iniciando a consulta...", "titulo")
+        self.log("Iniciando...", "titulo")
         inicio = time.time()
 
         def trabalho():
@@ -532,19 +576,17 @@ class TelaConsulta(ctk.CTkFrame):
                     self.bell()
             except Exception:  # noqa: BLE001
                 pass
-        self.usar_planilha(self.app.planilha)
+        self.usar_planilha(self.planilha)
         if not resumo:
             messagebox.showerror(NOME_APP, f"A consulta parou.\n\n{erro}", parent=self)
             return
         c = resumo["contagem"]
-        texto = (f"Baixadas (não acessadas): {c['baixada']}\nSuspensas (não acessadas): {c['suspensa']}\n"
-                 f"Cadastros acessados: {c['acessado']}\nNão encontrados: {c['nao_encontrado']}\n"
-                 f"Inválidos: {c['invalido']}   Com erro: {c['erro']}")
+        texto = self.auto.classe.MODELO.texto_resumo(c)
         if resumo["motivo"]:
             cab = (f"Parou antes do fim: {resumo['motivo']}.\nFeitos {resumo['feitos']} de {resumo['total']}. "
                    "Para continuar, clique em Continuar.\n\n")
         else:
-            cab = f"Consulta concluída em {tempo_legivel(duracao)}.\n\n"
+            cab = f"Concluído em {tempo_legivel(duracao)}.\n\n"
         self.log(cab.strip() + "\n" + texto, "ok" if not resumo["motivo"] else "aviso")
         if resumo["arquivo"]:
             self.log(f"Resultado: {resumo['arquivo']}", "info")
@@ -553,22 +595,24 @@ class TelaConsulta(ctk.CTkFrame):
             abrir_no_sistema(resumo["arquivo"])
 
     def abrir_resultado(self):
-        if self.app.execucao:
+        prefixo = self.auto.classe.MODELO.prefixo
+        minha = type(self.app.execucao) is self.auto.classe
+        if minha:
             alvo = Path(self.app.execucao.caminho_log)
         else:
-            pasta = Path(self.app.planilha).parent
-            logs = sorted(pasta.glob("Log_Final*.xlsx"), key=lambda p: p.stat().st_mtime, reverse=True)
+            pasta = Path(self.planilha).parent
+            logs = sorted(pasta.glob(f"{prefixo}*.xlsx"), key=lambda p: p.stat().st_mtime, reverse=True)
             alvo = logs[0] if logs else None
         if alvo and alvo.exists():
-            if self.app.execucao:
+            if minha:
                 # Abrir o próprio arquivo travaria a gravação: abre uma cópia
-                copia = alvo.with_name("Log_Final (cópia para consulta).xlsx")
+                copia = alvo.with_name(f"{prefixo} (cópia para consulta).xlsx")
                 shutil.copyfile(alvo, copia)
                 alvo = copia
             abrir_no_sistema(alvo)
 
     def abrir_pasta(self):
-        abrir_no_sistema(Path(self.app.planilha).parent if self.app.planilha else Path.home())
+        abrir_no_sistema(Path(self.planilha).parent if self.planilha else Path.home())
 
 
 # ===========================================================================
@@ -787,6 +831,10 @@ class TelaOpcoes(ctk.CTkScrollableFrame):
         ctk.CTkLabel(f, text="falhas iguais seguidas", font=fonte(13), text_color=TEXTO).pack(side="left")
         self.controles.append(om)
 
+        c = self._cartao("Atualização de PCD")
+        self._chave(c, "pcd_remover_outros", "Deixar os tipos iguais aos da planilha (tira do FOCO os tipos que não "
+                    "estão na planilha)", ultimo=True)
+
         c = self._cartao("Ao terminar")
         self._chave(c, "abrir_ao_terminar", "Abrir o resultado no Excel")
         self._chave(c, "som_ao_terminar", "Tocar um aviso sonoro", ultimo=True)
@@ -819,8 +867,8 @@ class TelaOpcoes(ctk.CTkScrollableFrame):
 
     def _salvar_pesq(self, valor):
         self._gravar(pesquisar={"CPF e CNPJ": "ambos", "Só CNPJ": "cnpj", "Só CPF": "cpf"}[valor])
-        if self.app.planilha:
-            self.app.telas["Consulta"].usar_planilha(self.app.planilha)
+        if self.app.telas["Consulta"].planilha:
+            self.app.telas["Consulta"].usar_planilha(self.app.telas["Consulta"].planilha)
 
     def _tema(self, valor):
         self._gravar(tema=valor)

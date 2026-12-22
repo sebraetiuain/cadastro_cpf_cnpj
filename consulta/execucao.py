@@ -26,14 +26,46 @@ class Avisos:
 
 
 class Execucao:
+    """Consulta de situação cadastral. Outras automações herdam e trocam os ganchos marcados."""
+
+    MODELO = relatorio.CONSULTA
 
     def __init__(self, planilha, cfg: dict, avisos: Avisos | None = None):
         self.planilha = Path(planilha)
         self.cfg = cfg
         self.av = avisos or Avisos()
         self.parar = threading.Event()
-        self.caminho_log = self.planilha.with_name(relatorio.NOME)
+        self.caminho_log = self.planilha.with_name(self.MODELO.nome_arquivo)
         self.resumo: dict = {}
+
+    # ---------------------------------------------------------------- ganchos
+    def ler_documentos(self):
+        """(documentos, info). Cada documento tem .linha e .chave = (linha, valor da coluna-chave)."""
+        return ler_planilha(self.planilha, self.cfg.get("pesquisar", "ambos"))
+
+    def descrever_planilha(self, info, total) -> str:
+        return (f"Planilha: {self.planilha.name} — {total} CPF/CNPJ ({info['cpfs']} CPF, {info['cnpjs']} CNPJ, "
+                f"{info['invalidos']} inválidos)")
+
+    def titulo_registro(self, d) -> str:
+        return f"linha {d.linha}: {d.tipo or 'inválido'} {d.numero or d.original}"
+
+    def criar_foco(self, **kw):
+        return Foco(**kw, nao_acessar=self.cfg.get("nao_acessar", ["Baixada", "Suspensa"]))
+
+    def processar(self, foco, d) -> dict:
+        """Resultado do documento (com '_falhou'). Pode lançar PrecisaLogin."""
+        if not d.tipo:
+            r = Foco.montar_resultado("CPF/CNPJ inválido - não pesquisado")
+        else:
+            r = foco.consultar(d.tipo, d.numero)
+        return {"Linha": d.linha, "CPF/CNPJ": d.numero if d.tipo else d.original, "Tipo": d.tipo, **r}
+
+    def linha_resultado(self, r) -> str:
+        return f"→ {r['Situação Cadastral'] or '-'} | Acessou? {r['Acessou?']} | {r['Status']}"
+
+    def precisa_navegador(self, d) -> bool:
+        return bool(d.tipo)
 
     # ------------------------------------------------------------------
     def _feito(self, r) -> bool:
@@ -53,10 +85,11 @@ class Execucao:
         melhor, arquivo = vazio, None
         lugares = {d.chave: i for i, d in enumerate(docs)}
         pasta = glob.escape(str(self.planilha.parent))
-        for arq in sorted(glob.glob(os.path.join(pasta, "Log_Final*.xlsx")), key=os.path.getmtime, reverse=True):
+        for arq in sorted(glob.glob(os.path.join(pasta, f"{self.MODELO.prefixo}*.xlsx")), key=os.path.getmtime,
+                          reverse=True):
             achados = list(vazio)
-            for r in relatorio.ler(arq):
-                i = lugares.get((r["Linha"].removesuffix(".0"), r["CPF/CNPJ"]))
+            for r in self.MODELO.ler(arq):
+                i = lugares.get((r["Linha"].removesuffix(".0"), r[self.MODELO.chave]))
                 if i is not None:
                     r["Linha"] = int(float(r["Linha"]))
                     achados[i] = r
@@ -66,7 +99,7 @@ class Execucao:
 
     def previa(self):
         """Para a tela: (info da planilha, quantos já feitos, total)."""
-        docs, info = ler_planilha(self.planilha, self.cfg.get("pesquisar", "ambos"))
+        docs, info = self.ler_documentos()
         melhor, _ = self._melhor_anterior(docs)
         return info, sum(map(self._feito, melhor)), len(docs)
 
@@ -99,10 +132,10 @@ class Execucao:
         return vazio
 
     # ------------------------------------------------------------------
-    def _consultar(self, foco, tipo, numero):
+    def _consultar(self, foco, d):
         for _ in range(3):
             try:
-                return foco.consultar(tipo, numero)
+                return self.processar(foco, d)
             except PrecisaLogin:
                 if self.parar.is_set() or not foco.esperar_login():
                     break
@@ -111,14 +144,13 @@ class Execucao:
     def rodar(self) -> dict:
         """Roda tudo. Devolve o resumo (também guardado em self.resumo)."""
         av, cfg = self.av, self.cfg
-        docs, info = ler_planilha(self.planilha, cfg.get("pesquisar", "ambos"))
+        docs, info = self.ler_documentos()
         if not docs:
-            raise RuntimeError("Nenhum CPF/CNPJ encontrado na planilha.")
+            raise RuntimeError("Nenhum registro para processar na planilha.")
         if info["linhas_vazias"]:
             av.log(f"{info['linhas_vazias']} linha(s) sem CPF/CNPJ foram ignoradas.", "aviso")
         total = len(docs)
-        av.log(f"Planilha: {self.planilha.name} — {total} CPF/CNPJ ({info['cpfs']} CPF, {info['cnpjs']} CNPJ, "
-               f"{info['invalidos']} inválidos)", "info")
+        av.log(self.descrever_planilha(info, total), "info")
 
         prontos = self._recuperar(docs)
 
@@ -136,9 +168,8 @@ class Execucao:
                 tipo = "passo"
             av.log(t, tipo)
 
-        foco = Foco(porta=chrome.PORTA, log=log_foco,
+        foco = self.criar_foco(porta=chrome.PORTA, log=log_foco,
                     pasta_erros=str(self.planilha.parent / "erros_consulta"), parar=self.parar,
-                    nao_acessar=cfg.get("nao_acessar", ["Baixada", "Suspensa"]),
                     fator_tempo=2.0 if cfg.get("rede_lenta") else 1.0, fechar_abas=cfg.get("fechar_abas", True))
         motivo = ""
         feitos_agora, inicio = 0, time.time()
@@ -150,7 +181,7 @@ class Execucao:
                 ok = [r for r in prontos if r]
                 faltam = total - sum(map(self._feito, prontos))
                 ritmo = (time.time() - inicio) / feitos_agora if feitos_agora else None
-                av.progresso(total - faltam, total, relatorio.contar(ok), ritmo * faltam if ritmo else None)
+                av.progresso(total - faltam, total, self.MODELO.contar(ok), ritmo * faltam if ritmo else None)
 
             aviso_progresso()
             for i, d in enumerate(docs):
@@ -158,33 +189,30 @@ class Execucao:
                     continue
                 if self.parar.is_set():
                     break
-                av.log(f"Registro {i + 1} de {total} — linha {d.linha}: {d.tipo or 'inválido'} {d.numero or d.original}", "titulo")
-                if d.tipo:
-                    try:
-                        r = self._consultar(foco, d.tipo, d.numero)
-                    except Exception as e:  # noqa: BLE001
-                        if self.parar.is_set():
-                            break
-                        motivo = (str(e).splitlines() or ["erro"])[0]
-                        av.log(f"A execução foi interrompida: {motivo}", "erro")
-                        break
-                else:
-                    r = foco.montar_resultado("CPF/CNPJ inválido - não pesquisado")
-                falhou = r.pop("_falhou")
-                prontos[i] = {"Linha": d.linha, "CPF/CNPJ": d.numero if d.tipo else d.original, "Tipo": d.tipo, **r}
-                feitos_agora += 1
-                cat = relatorio.categoria(prontos[i])
-                av.log(f"→ {r['Situação Cadastral'] or '-'} | Acessou? {r['Acessou?']} | {r['Status']}",
-                       {"erro": "erro", "baixada": "baixada", "suspensa": "suspensa", "acessado": "ok"}.get(cat, ""))
+                av.log(f"Registro {i + 1} de {total} — {self.titulo_registro(d)}", "titulo")
                 try:
-                    self.caminho_log = relatorio.gravar(self.caminho_log, [x for x in prontos if x], self.planilha.name)
+                    r = self._consultar(foco, d) if self.precisa_navegador(d) else self.processar(None, d)
+                except Exception as e:  # noqa: BLE001
+                    if self.parar.is_set():
+                        break
+                    motivo = (str(e).splitlines() or ["erro"])[0]
+                    av.log(f"A execução foi interrompida: {motivo}", "erro")
+                    break
+                falhou = r.pop("_falhou", "")
+                prontos[i] = r
+                feitos_agora += 1
+                cor = self.MODELO.categorias.get(self.MODELO.categoria(r), ("", ""))[1]
+                av.log(self.linha_resultado(r),
+                       {"erro": "erro", "vermelho": "baixada", "amarelo": "suspensa", "verde": "ok"}.get(cor, ""))
+                try:
+                    self.caminho_log = self.MODELO.gravar(self.caminho_log, [x for x in prontos if x], self.planilha.name)
                 except Exception as e:  # noqa: BLE001
                     av.log(f"O resultado parcial não foi salvo: {e}", "aviso")
                 aviso_progresso()
 
                 if falhou:
                     falhas = falhas + [falhou] if falhou in falhas else [falhou]
-                elif d.tipo:
+                elif self.precisa_navegador(d):
                     falhas = []
                 if len(falhas) >= int(cfg.get("falhas_seguidas", 3)):
                     motivo = f"falha ao {falhou} em {len(falhas)} registros seguidos"
@@ -203,7 +231,7 @@ class Execucao:
         if self.parar.is_set() and faltam and not motivo:
             motivo = "você clicou em Parar"
         if resultados:
-            self.caminho_log = relatorio.gravar(self.caminho_log, resultados, self.planilha.name)
+            self.caminho_log = self.MODELO.gravar(self.caminho_log, resultados, self.planilha.name)
         self.resumo = {"total": total, "feitos": total - faltam, "faltam": faltam, "motivo": motivo,
-                       "contagem": relatorio.contar(resultados), "arquivo": str(self.caminho_log) if resultados else ""}
+                       "contagem": self.MODELO.contar(resultados), "arquivo": str(self.caminho_log) if resultados else ""}
         return self.resumo
