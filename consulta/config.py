@@ -11,6 +11,7 @@ PADROES = {
     "pular_versao": "",
     "nao_acessar": ["Baixada", "Suspensa"],   # situações que só são anotadas
     "pesquisar": "ambos",                      # ambos | cpf | cnpj
+    "refazer_erros": True,
     "refazer_nao_encontrados": False,
     "rede_lenta": False,
     "falhas_seguidas": 3,

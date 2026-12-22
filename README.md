@@ -22,7 +22,8 @@ Precisa do **Google Chrome** instalado.
 3. **Iniciar**. Em cada linha, o CPF é pesquisado antes do CNPJ.
 
 **Parar e salvar** termina o registro atual e para. Para continuar, escolha a mesma planilha
-(sem mudar a ordem das linhas): o botão vira **Continuar**. Registros com erro são refeitos.
+(sem mudar a ordem das linhas): o botão vira **Continuar**. Registros com erro são refeitos, a não
+ser que você desligue "refazer os registros que deram erro" em **Opções**.
 
 ## Resultado
 

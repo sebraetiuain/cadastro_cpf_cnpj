@@ -1,5 +1,9 @@
 # Novidades
 
+## 1.2.1
+- Opção nova em Opções > Execução: "Ao continuar uma planilha, refazer os registros que deram erro". Desligada, quem deu erro fica como está e o bot segue só com o que falta (vale para a consulta e para o PCD).
+- Ao continuar, a pergunta mostra quantos registros com erro serão refeitos ou mantidos.
+
 ## 1.2.0
 - Nova tela **Atualizar PCD**: lê uma planilha com CPF, PCD (SIM/NÃO) e Tipo, pesquisa cada CPF no FOCO e ajusta "Pessoa com deficiência" e "Deficiência" (Física/Motora, Visual, Auditiva, Transtorno do Espectro Autista (TEA), Intelectual). Vários tipos: separe por ponto e vírgula.
 - Só salva quando muda algo: quem já está correto não é editado. Cadastro só na base CPE não é criado.

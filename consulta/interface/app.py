@@ -818,7 +818,8 @@ class TelaOpcoes(ctk.CTkScrollableFrame):
         self.controles.append(seg)
 
         c = self._cartao("Execução")
-        self._chave(c, "refazer_nao_encontrados", "Ao continuar, pesquisar de novo os “Não encontrado”")
+        self._chave(c, "refazer_erros", "Ao continuar uma planilha, refazer os registros que deram erro")
+        self._chave(c, "refazer_nao_encontrados", "Ao continuar uma planilha, pesquisar de novo os “Não encontrado”")
         self._chave(c, "rede_lenta", "Rede lenta: esperar o dobro do tempo pelas telas do FOCO")
         self._chave(c, "fechar_abas", "Fechar as abas do FOCO depois de cada pesquisa")
         f = ctk.CTkFrame(c, fg_color="transparent")
@@ -855,12 +856,21 @@ class TelaOpcoes(ctk.CTkScrollableFrame):
     def _chave(self, c, chave, texto, ultimo=False):
         v = ctk.BooleanVar(value=bool(self.app.cfg[chave]))
         sw = ctk.CTkSwitch(c, text=texto, variable=v, font=fonte(13), progress_color=AZUL,
-                           command=lambda: self._gravar(**{chave: v.get()}))
+                           command=lambda: self._mudou(chave, v.get()))
         sw.pack(anchor="w", padx=16, pady=(2, 14 if ultimo else 6))
         self.controles.append(sw)
 
     def _gravar(self, **kw):
         self.app.cfg = config.gravar(**kw)
+
+    def _mudou(self, chave, valor):
+        self._gravar(**{chave: valor})
+        if chave in ("refazer_erros", "refazer_nao_encontrados"):
+            # O botão Continuar (N) depende disso
+            for nome in ("Consulta", "Atualizar PCD"):
+                tela = self.app.telas[nome]
+                if tela.planilha and not self.app.executando:
+                    tela.usar_planilha(tela.planilha)
 
     def _salvar_sit(self):
         self._gravar(nao_acessar=[s for s, v in self.sit.items() if v.get()])

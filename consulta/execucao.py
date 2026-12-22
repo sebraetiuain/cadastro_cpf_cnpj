@@ -69,12 +69,14 @@ class Execucao:
 
     # ------------------------------------------------------------------
     def _feito(self, r) -> bool:
-        """Erros (e, se marcado, os não encontrados) são refeitos ao continuar."""
+        """Ao continuar, refaz o que não terminou e, conforme as Opções, os erros e os não encontrados."""
         if not r:
             return False
         st = r["Status"]
-        if st.startswith(("Erro", "Não processado")):
+        if st.startswith("Não processado"):
             return False
+        if st.startswith("Erro"):
+            return not self.cfg.get("refazer_erros", True)
         if self.cfg.get("refazer_nao_encontrados") and st.startswith("Não encontrado"):
             return False
         return True
@@ -107,16 +109,22 @@ class Execucao:
         vazio = [None] * len(docs)
         melhor, arquivo = self._melhor_anterior(docs)
         feitos = sum(map(self._feito, melhor))
+        erros = sum(1 for r in melhor if r and r["Status"].startswith("Erro"))
+        sobre_erros = ""
+        if erros:
+            sobre_erros = (f"\n\n{erros} registro(s) com erro serão feitos de novo." if self.cfg.get("refazer_erros", True)
+                           else f"\n\n{erros} registro(s) com erro ficam como estão (Opções: não refazer erros).")
         if not feitos:
             continuar = False
         elif feitos == len(docs):
             continuar = not self.av.perguntar(
                 "Planilha já concluída",
-                f"Todos os {feitos} registros já estão em {arquivo.name}.\n\nQuer pesquisar tudo de novo?")
+                f"Todos os {feitos} registros já estão em {arquivo.name}.{sobre_erros}\n\n"
+                "Quer pesquisar tudo de novo?")
         else:
             continuar = self.av.perguntar(
                 "Continuar de onde parou?",
-                f"{feitos} de {len(docs)} registros já estão em {arquivo.name}.\n\n"
+                f"{feitos} de {len(docs)} registros já estão em {arquivo.name}.{sobre_erros}\n\n"
                 "Sim: continua do que falta.\nNão: começa do zero (o arquivo anterior é guardado).")
         if continuar:
             self.caminho_log = arquivo
