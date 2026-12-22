@@ -854,7 +854,7 @@ class TelaOpcoes(ctk.CTkScrollableFrame):
         self._chave(c, "resp_autorizar_contato", "No cadastro novo (formulário CPE), marcar como Sim as "
                     "autorizações de WhatsApp, ligação e mensagem que estiverem vazias")
         f = ctk.CTkFrame(c, fg_color="transparent")
-        f.pack(anchor="w", padx=16, pady=(4, 14))
+        f.pack(anchor="w", padx=16, pady=(4, 2))
         ctk.CTkLabel(f, text="Se o relacionamento falhar, tentar", font=fonte(13), text_color=TEXTO).pack(side="left")
         om = ctk.CTkOptionMenu(f, values=["1", "2", "3", "4"], width=60, font=fonte(13), fg_color=AZUL,
                                command=lambda v: self._gravar(resp_tentativas=int(v)))
@@ -865,8 +865,9 @@ class TelaOpcoes(ctk.CTkScrollableFrame):
                                 command=lambda v: self._gravar(resp_espera=int(v)))
         om2.set(str(app.cfg["resp_espera"]))
         om2.pack(side="left", padx=6)
-        ctk.CTkLabel(f, text="s e recarregando a página entre elas (o dobro se o CPF acabou de ser cadastrado)",
-                     font=fonte(13), text_color=TEXTO).pack(side="left")
+        ctk.CTkLabel(f, text="segundos entre elas", font=fonte(13), text_color=TEXTO).pack(side="left")
+        ctk.CTkLabel(c, text="Entre as tentativas a página do CNPJ é recarregada. Se o CPF acabou de ser cadastrado, "
+                     "a espera é o dobro.", font=fonte(12), text_color=SUAVE).pack(anchor="w", padx=16, pady=(0, 14))
         self.controles += [om, om2]
 
         c = self._cartao("Atualização de PCD")
