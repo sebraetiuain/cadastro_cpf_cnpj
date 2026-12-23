@@ -74,7 +74,7 @@ class Modelo:
         ws.freeze_panes = "A2"
         ws.auto_filter.ref = ws.dimensions
 
-    def gravar(self, caminho, resultados, planilha="") -> Path:
+    def gravar(self, caminho, resultados, planilha="", prefixo=None) -> Path:
         """Grava à parte e troca no fim. Se o arquivo estiver aberto no Excel, usa outro nome."""
         import openpyxl
         from openpyxl.styles import Font
@@ -97,12 +97,13 @@ class Modelo:
         ws.column_dimensions["A"].width = 30
         ws.column_dimensions["B"].width = 60
 
-        temporario = caminho.with_name(f"~{self.prefixo}_gravando.xlsx")
+        prefixo = prefixo or self.prefixo
+        temporario = caminho.with_name(f"~{prefixo}_gravando.xlsx")
         wb.save(temporario)
         try:
             os.replace(temporario, caminho)
         except PermissionError:
-            caminho = caminho.with_name(time.strftime(f"{self.prefixo}_%Y%m%d_%H%M%S.xlsx"))
+            caminho = caminho.with_name(time.strftime(f"{prefixo}_%Y%m%d_%H%M%S.xlsx"))
             os.replace(temporario, caminho)
         return caminho
 

@@ -25,6 +25,15 @@ Precisa do **Google Chrome** instalado.
 (sem mudar a ordem das linhas): o botão vira **Continuar**. Registros com erro são refeitos, a não
 ser que você desligue "refazer os registros que deram erro" em **Opções**.
 
+## Várias planilhas na mesma automação
+
+Em **Escolher**, selecione mais de um arquivo (Ctrl ou Shift); **+ Adicionar** junta arquivos de outras
+pastas. Cada planilha roda na sua aba do Chrome do bot, numerada (`[Consulta 1]`, `[Consulta 2]`...), até
+3 ao mesmo tempo (**Opções > Execução**); as outras esperam na fila. O progresso soma todas e o registro
+mostra `[1]`, `[2]`... Cada planilha tem o seu resultado; se duas estão na mesma pasta, o arquivo leva o
+nome da planilha (`Log_Final - norte.xlsx`). Para continuar, escolha as mesmas planilhas: cada uma segue
+de onde parou e as que já terminaram ficam como estão.
+
 ## Várias automações ao mesmo tempo
 
 Consulta, Cadastrar responsável e Atualizar PCD podem rodar juntas, cada uma com sua planilha.

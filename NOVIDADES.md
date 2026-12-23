@@ -1,5 +1,12 @@
 # Novidades
 
+## 1.5.0
+- Várias planilhas na mesma automação: em "Escolher" selecione mais de um arquivo (Ctrl ou Shift), ou use "+ Adicionar" para juntar arquivos de outras pastas. Cada planilha roda na sua própria aba do Chrome do bot, numerada: "[Consulta 1]", "[Consulta 2]"...
+- Até 3 abas ao mesmo tempo por automação (ajuste em Opções > Execução); as outras esperam na fila e começam sozinhas.
+- Progresso e contadores somam todas as planilhas; o registro mostra [1], [2]... na frente de cada linha.
+- Cada planilha tem o seu resultado. Se duas planilhas estão na mesma pasta, o resultado leva o nome dela: "Log_Final - nome da planilha.xlsx".
+- Parar e salvar para todas; ao continuar, cada uma segue de onde parou e as que já terminaram ficam como estão.
+
 ## 1.4.0
 - Dá para rodar mais de uma automação ao mesmo tempo (Consulta, Cadastrar responsável e Atualizar PCD), cada uma com sua planilha.
 - Cada automação trabalha na sua própria aba do Chrome do bot, marcada com o nome e a cor dela: título "[Consulta]", "[Responsável]" ou "[PCD]", ícone colorido, borda e um selo no canto da página. A aba fecha sozinha quando a automação termina.

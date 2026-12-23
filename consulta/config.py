@@ -15,6 +15,7 @@ PADROES = {
     "refazer_nao_encontrados": False,
     "rede_lenta": False,
     "falhas_seguidas": 3,
+    "max_abas": 3,
     "fechar_abas": True,
     "abrir_ao_terminar": True,
     "som_ao_terminar": True,

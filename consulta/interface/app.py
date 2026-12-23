@@ -1,8 +1,10 @@
 """Janela do programa: Consulta, Opções, Versões e Ajuda."""
 from __future__ import annotations
 
+import glob
 import os
 import platform
+import re
 import queue
 import shutil
 import subprocess
@@ -21,6 +23,8 @@ from .. import NOME_APP, RAIZ, __version__, atualizador as A, chrome, config, pa
 from ..config import SITUACOES
 from ..documentos import ErroPlanilha
 from ..execucao import Avisos, Execucao
+
+glob_escape = glob.escape
 from ..pcd import ExecucaoPCD
 from ..responsavel import ExecucaoResponsavel
 
@@ -183,9 +187,11 @@ class App(ctk.CTk):
         self.after(1500, self._procurar_versao_em_silencio)
         for nome in ("Consulta", "Atualizar PCD", "Cadastrar responsável"):
             tela = self.telas[nome]
-            ultima = self.cfg.get(tela.auto.chave_cfg, "")
-            if ultima and os.path.exists(ultima):
-                self.after(300, lambda tela=tela, ultima=ultima: tela.usar_planilha(ultima))
+            ultima = self.cfg.get(tela.auto.chave_cfg) or []
+            ultima = [ultima] if isinstance(ultima, str) else ultima
+            ultima = [p for p in ultima if os.path.exists(p)]
+            if ultima:
+                self.after(300, lambda tela=tela, ultima=ultima: tela.usar_planilhas(ultima))
 
     # ------------------------------------------------------------------
     def _lateral(self):
@@ -257,14 +263,14 @@ class App(ctk.CTk):
 
     def execucoes(self):
         """(nome da tela, execução) de cada automação rodando agora."""
-        return [(n, t.execucao) for n, t in self.telas.items() if getattr(t, "execucao", None)]
+        return [(n, e) for n, t in self.telas.items() for e in list(getattr(t, "rodando", {}).values())]
 
     @property
     def executando(self):
         return bool(self.execucoes())
 
     def atualizar_menu(self):
-        rodando = {n for n, _ in self.execucoes()}
+        rodando = {n for n, t in self.telas.items() if getattr(t, "ocupada", False)}
         if self.gravando:
             rodando.add("Gravar passos")
         for n, b in self.botoes_menu.items():
@@ -303,11 +309,14 @@ class App(ctk.CTk):
             self.telas["Gravar passos"].parar()
             return
         if self.executando:
-            nomes = ", ".join(n for n, _ in self.execucoes())
+            nomes = ", ".join(sorted({n for n, _ in self.execucoes()}))
             if not messagebox.askyesno(NOME_APP, f"Rodando agora: {nomes}.\n\n"
                                        "Parar, salvar o que já foi feito e fechar?", parent=self):
                 return
             self.fechando = True
+            for t in self.telas.values():
+                if getattr(t, "_fila", None):
+                    t._fila = []
             for nome, ex in self.execucoes():
                 ex.parar.set()
                 self.telas[nome].log("Fechando: terminando o registro atual e salvando...", "aviso")
@@ -317,27 +326,53 @@ class App(ctk.CTk):
 
 # ===========================================================================
 class AvisosTela(Avisos):
-    def __init__(self, app: App, tela):
+    """Liga uma execução à tela. Com várias planilhas, cada uma tem um número no registro."""
+
+    _pergunta = threading.Lock()       # uma pergunta de cada vez, mesmo com várias abas rodando
+
+    def __init__(self, app: App, tela, ident=0, nome=""):
         self.app = app
         self.tela = tela
+        self.ident = ident
+        self.nome = nome
+
+    def _p(self, texto):
+        return f"[{self.ident}] {texto}" if self.nome else texto
 
     def log(self, texto, tipo=""):
-        self.app.na_tela(self.tela.log, texto, tipo)
+        self.app.na_tela(self.tela.log, self._p(texto), tipo)
 
     def progresso(self, feitos, total, contagem, restante):
-        self.app.na_tela(self.tela.progresso, feitos, total, contagem, restante)
+        self.app.na_tela(self.tela.progresso, self.ident, feitos, total, contagem, restante)
 
     def perguntar(self, titulo, texto):
-        resp, ok = {}, threading.Event()
+        with self._pergunta:
+            resp, ok = {}, threading.Event()
+            if self.nome:
+                titulo, texto = f"{titulo} — planilha {self.ident}", f"Planilha {self.ident}: {self.nome}\n\n{texto}"
 
-        def abrir():
-            try:
-                resp["sim"] = messagebox.askyesno(titulo, texto, parent=self.app)
-            finally:
-                ok.set()
-        self.app.na_tela(abrir)
-        ok.wait()
-        return resp.get("sim", False)
+            def abrir():
+                try:
+                    resp["sim"] = messagebox.askyesno(titulo, texto, parent=self.app)
+                finally:
+                    ok.set()
+            self.app.na_tela(abrir)
+            ok.wait()
+            return resp.get("sim", False)
+
+
+def sufixos(planilhas):
+    """Planilhas da mesma pasta rodando juntas: cada uma ganha o próprio resultado."""
+    pastas = {}
+    for p in planilhas:
+        pastas[Path(p).parent] = pastas.get(Path(p).parent, 0) + 1
+    out = []
+    for p in planilhas:
+        if pastas[Path(p).parent] > 1:
+            out.append(re.sub(r"[^\w .()-]", "_", Path(p).stem)[:60])
+        else:
+            out.append("")
+    return out
 
 
 # ===========================================================================
@@ -347,8 +382,13 @@ class TelaConsulta(ctk.CTkFrame):
         super().__init__(app.area, fg_color=FUNDO, corner_radius=0)
         self.app = app
         self.auto = auto
-        self.planilha = ""
-        self.execucao = None
+        self.planilhas: list[str] = []
+        self.rodando: dict[int, Execucao] = {}     # número -> execução
+        self._fila: list = []
+        self._prog: dict = {}
+        self._resumos: list = []
+        self._inicio = 0.0
+        self._parando = False
         self.grid_columnconfigure((0, 1, 2), weight=1, uniform="passos")
         self.grid_rowconfigure(2, weight=1)
 
@@ -364,19 +404,22 @@ class TelaConsulta(ctk.CTkFrame):
         self.b_chrome = botao(c1, "Abrir Chrome", self.abrir_chrome)
         self.b_chrome.pack(anchor="w", padx=16, pady=(0, 16))
 
-        # 2 Planilha -----------------------------------------------------
-        c2 = Cartao(self, "Planilha", "2")
+        # 2 Planilhas ----------------------------------------------------
+        c2 = Cartao(self, "Planilhas", "2")
         c2.grid(row=1, column=1, sticky="nsew", padx=8, pady=4)
         self.lbl_arq = ctk.CTkLabel(c2, text="Nenhuma planilha escolhida", font=fonte(13, True),
                                     text_color=TEXTO, wraplength=260, justify="left")
         self.lbl_arq.pack(anchor="w", padx=16)
-        self.lbl_info = ctk.CTkLabel(c2, text=auto.dica_planilha, font=fonte(12),
-                                     text_color=SUAVE, wraplength=260, justify="left")
+        self.lbl_info = ctk.CTkLabel(c2, text=auto.dica_planilha + "\nPode escolher várias: cada uma roda numa aba.",
+                                     font=fonte(12), text_color=SUAVE, wraplength=260, justify="left")
         self.lbl_info.pack(anchor="w", padx=16, pady=(0, 10))
         l2 = ctk.CTkFrame(c2, fg_color="transparent")
         l2.pack(anchor="w", padx=16, pady=(0, 16))
-        botao(l2, "Escolher planilha", self.escolher).pack(side="left")
-        botao(l2, "Modelo", self.salvar_modelo, "neutro", width=80).pack(side="left", padx=8)
+        self.b_escolher = botao(l2, "Escolher", self.escolher, width=100)
+        self.b_escolher.pack(side="left")
+        self.b_mais = botao(l2, "+ Adicionar", lambda: self.escolher(somar=True), "neutro", width=100)
+        self.b_mais.pack(side="left", padx=6)
+        botao(l2, "Modelo", self.salvar_modelo, "neutro", width=70).pack(side="left")
 
         # 3 Executar -----------------------------------------------------
         c3 = Cartao(self, "Executar", "3")
@@ -440,6 +483,14 @@ class TelaConsulta(ctk.CTkFrame):
         self.log(f"{NOME_APP} v{__version__} pronto.", "info")
 
     # ------------------------------------------------------------------
+    @property
+    def planilha(self):
+        return self.planilhas[0] if self.planilhas else ""
+
+    @property
+    def ocupada(self):
+        return bool(self.rodando or self._fila)
+
     def log(self, texto, tipo=""):
         if tipo == "passo" and not self.ver_passos.get():
             return
@@ -463,13 +514,24 @@ class TelaConsulta(ctk.CTkFrame):
         self.txt.delete("1.0", "end")
         self.txt.configure(state="disabled")
 
-    def progresso(self, feitos, total, contagem, restante):
-        self.barra.set(feitos / total if total else 0)
-        self.lbl_prog.configure(text=f"{feitos} de {total} ({feitos * 100 // max(total, 1)}%)")
-        self.lbl_tempo.configure(text=f"Faltam cerca de {tempo_legivel(restante)}" if restante else "")
+    def progresso(self, ident, feitos, total, contagem, restante):
+        self._prog[ident] = (feitos, total, contagem, restante)
+        f = sum(v[0] for v in self._prog.values())
+        t = sum(v[1] for v in self._prog.values())
+        soma = {}
+        for v in self._prog.values():
+            for k, n in v[2].items():
+                soma[k] = soma.get(k, 0) + n
+        abertas = [v[3] for i, v in self._prog.items() if i in self.rodando and v[3]]
+        self.barra.set(f / t if t else 0)
+        texto = f"{f} de {t} ({f * 100 // max(t, 1)}%)"
+        if len(self.planilhas) > 1:
+            texto += f" · {len(self.rodando)} aba(s) rodando" + (f", {len(self._fila)} na fila" if self._fila else "")
+        self.lbl_prog.configure(text=texto)
+        self.lbl_tempo.configure(text=f"Faltam cerca de {tempo_legivel(max(abertas))}" if abertas else "")
         for chave, lbl in self.chips.items():
-            lbl.configure(text=str(contagem.get(chave, 0)))
-        if self.execucao and Path(self.execucao.caminho_log).exists():
+            lbl.configure(text=str(soma.get(chave, 0)))
+        if any(Path(e.caminho_log).exists() for e in self.rodando.values()):
             self.b_resultado.configure(state="normal")
 
     def estado_chrome(self, aberto):
@@ -494,50 +556,84 @@ class TelaConsulta(ctk.CTkFrame):
             self.app.avisar(str(e))
         self.app.tarefa(chrome.abrir, fim, erro)
 
-    def escolher(self):
-        inicial = os.path.dirname(self.app.cfg.get(self.auto.chave_cfg, "")) or str(Path.home())
-        arq = filedialog.askopenfilename(parent=self, title="Escolha a planilha", initialdir=inicial,
-                                         filetypes=[("Planilhas", "*.xlsx *.xlsm *.csv"), ("Todos", "*.*")])
-        if arq:
-            self.usar_planilha(arq)
+    def escolher(self, somar=False):
+        inicial = os.path.dirname(self.planilha) or str(Path.home())
+        arqs = filedialog.askopenfilenames(parent=self, title="Escolha uma ou mais planilhas", initialdir=inicial,
+                                           filetypes=[("Planilhas", "*.xlsx *.xlsm *.csv"), ("Todos", "*.*")])
+        if arqs:
+            novas = list(self.planilhas) if somar else []
+            for a in arqs:
+                if os.path.normcase(os.path.abspath(a)) not in {os.path.normcase(os.path.abspath(x)) for x in novas}:
+                    novas.append(a)
+            self.usar_planilhas(novas)
 
     def usar_planilha(self, arq):
-        if self.execucao:
+        self.usar_planilhas([arq] if isinstance(arq, str) else list(arq))
+
+    def usar_planilhas(self, lista):
+        if self.ocupada:
             return
-        self.planilha = arq
-        self.app.planilha = arq
-        self.app.cfg = config.gravar(**{self.auto.chave_cfg: arq})
-        self.lbl_arq.configure(text=Path(arq).name)
-        self.lbl_info.configure(text="Lendo...")
+        lista = [p for p in lista if p and os.path.exists(p)]
+        self.planilhas = lista
+        if not lista:
+            return
+        self.app.planilha = lista[0]
+        self.app.cfg = config.gravar(**{self.auto.chave_cfg: lista})
+        if len(lista) == 1:
+            self.lbl_arq.configure(text=Path(lista[0]).name)
+        else:
+            nomes = ", ".join(Path(p).name for p in lista[:3]) + ("…" if len(lista) > 3 else "")
+            self.lbl_arq.configure(text=f"{len(lista)} planilhas: {nomes}")
+        self.lbl_info.configure(text="Lendo...", text_color=SUAVE)
         self.b_iniciar.configure(state="disabled")
+        cfg, suf = self.app.cfg, sufixos(lista)
 
         def ler():
-            return self.auto.classe(arq, self.app.cfg).previa()
+            out = []
+            for p, s in zip(lista, suf):
+                try:
+                    out.append((p, self.auto.classe(p, cfg, sufixo=s).previa(), None))
+                except Exception as e:  # noqa: BLE001
+                    out.append((p, None, e))
+            return out
 
-        def pronto(r):
-            info, feitos, total = r
-            self.lbl_info.configure(text=self.auto.descrever_info(info), text_color=SUAVE)
+        def pronto(res):
+            if self.planilhas != lista:
+                return                                   # a escolha mudou enquanto lia
+            erros = [(p, e) for p, _, e in res if e]
+            if erros:
+                p, e = erros[0]
+                msg = str(e) if isinstance(e, ErroPlanilha) else f"Erro ao ler: {e}"
+                self.lbl_info.configure(text=(f"{Path(p).name}: " if len(lista) > 1 else "") + msg, text_color=VERMELHO)
+                return
+            self._previa = {p: (r[1], r[2]) for p, r, _ in res}
+            feitos = sum(r[1] for _, r, _ in res)
+            total = sum(r[2] for _, r, _ in res)
+            if len(lista) == 1:
+                self.lbl_info.configure(text=self.auto.descrever_info(res[0][1][0]), text_color=SUAVE)
+            else:
+                linhas = [f"{i}. {Path(p).name}: {r[2]} registros" + (f" ({r[1]} já feitos)" if r[1] else "")
+                          for i, (p, r, _) in enumerate(res, 1)]
+                self.lbl_info.configure(text="\n".join(linhas[:6] + (["…"] if len(linhas) > 6 else [])),
+                                        text_color=SUAVE)
             if not total:
                 self.lbl_c3.configure(text="Nenhum registro para processar com as opções atuais.", text_color=VERMELHO)
                 return
+            abas = min(len(lista), int(self.app.cfg.get("max_abas", 3)))
+            extra = f" Vão rodar {abas} aba(s) ao mesmo tempo." if len(lista) > 1 else ""
             if 0 < feitos < total:
                 self.lbl_c3.configure(text=f"Já existe resultado: {feitos} de {total} feitos. "
-                                           f"Vai continuar do que falta ({total - feitos}).", text_color=AZUL)
+                                           f"Vai continuar do que falta ({total - feitos}).{extra}", text_color=AZUL)
                 self.b_iniciar.configure(text=f"Continuar ({total - feitos})")
             elif feitos and feitos == total:
-                self.lbl_c3.configure(text=f"Esta planilha já foi concluída ({total} registros).", text_color=VERDE)
+                self.lbl_c3.configure(text=f"Já concluído ({total} registros).{extra}", text_color=VERDE)
                 self.b_iniciar.configure(text="Iniciar")
             else:
-                self.lbl_c3.configure(text=f"{total} registros para processar.", text_color=SUAVE)
+                self.lbl_c3.configure(text=f"{total} registros para processar.{extra}", text_color=SUAVE)
                 self.b_iniciar.configure(text="Iniciar")
             self.b_iniciar.configure(state="normal")
-            log = Path(arq).with_name(self.auto.classe.MODELO.nome_arquivo)
-            self.b_resultado.configure(state="normal" if log.exists() else "disabled")
-
-        def erro(e):
-            self.lbl_info.configure(text=str(e) if isinstance(e, ErroPlanilha) else f"Erro ao ler: {e}",
-                                    text_color=VERMELHO)
-        self.app.tarefa(ler, pronto, erro)
+            self.b_resultado.configure(state="normal" if self._logs_existentes() else "disabled")
+        self.app.tarefa(ler, pronto)
 
     def salvar_modelo(self):
         destino = filedialog.asksaveasfilename(parent=self, title="Salvar planilha modelo",
@@ -549,54 +645,91 @@ class TelaConsulta(ctk.CTkFrame):
 
     # ------------------------------------------------------------------
     def iniciar(self):
-        if not self.planilha or self.execucao:
+        if not self.planilhas or self.ocupada:
             return
-        outra = next((p for n, p in ((n, getattr(e, "planilha", None)) for n, e in self.app.execucoes())
-                      if p and Path(p) == Path(self.planilha)), None)
-        if outra:
-            self.app.avisar("Esta planilha já está rodando em outra automação. Use outra planilha ou espere terminar.")
+        em_uso = {os.path.normcase(os.path.abspath(str(e.planilha))) for _, e in self.app.execucoes()}
+        repetida = next((p for p in self.planilhas if os.path.normcase(os.path.abspath(p)) in em_uso), None)
+        if repetida:
+            self.app.avisar(f"A planilha {Path(repetida).name} já está rodando em outra automação. "
+                            "Tire-a da lista ou espere terminar.")
             return
         if self.app.gravando:
-            self.app.avisar("Pare a gravação de passos antes de iniciar a consulta.")
+            self.app.avisar("Pare a gravação de passos antes de iniciar.")
             return
         if not chrome.aberto():
             if not messagebox.askyesno(NOME_APP, "O Chrome do bot não está aberto.\n\nAbrir agora e começar? "
                                        "Se o FOCO pedir login, faça o login: o bot espera.", parent=self):
                 return
         self.app.cfg = config.ler()
-        ex = self.auto.classe(self.planilha, self.app.cfg, AvisosTela(self.app, self))
-        self.execucao = ex
+        varias = len(self.planilhas) > 1
+        self._fila = [(i, p, s) for i, (p, s) in enumerate(zip(self.planilhas, sufixos(self.planilhas)), 1)]
+        previa = getattr(self, "_previa", {})
+        concluidas = [(i, p) for i, p, _ in self._fila if previa.get(p, (0, 1))[0] >= previa.get(p, (0, 1))[1] > 0]
+        if varias and len(concluidas) < len(self._fila):
+            # Continuando várias: as que já terminaram ficam como estão, sem perguntar
+            self._fila = [x for x in self._fila if (x[0], x[1]) not in concluidas]
+        self._prog, self._resumos, self._parando = {}, [], False
+        self._inicio = time.time()
+        self.log("Iniciando..." + (f" {len(self._fila)} planilhas, até {self.app.cfg.get('max_abas', 3)} "
+                                   "abas ao mesmo tempo" if varias else ""), "titulo")
+        self._ja_concluidas = concluidas if varias and self._fila and len(concluidas) < len(self.planilhas) else []
+        for i, p in self._ja_concluidas:
+            self.log(f"[{i}] {Path(p).name}: já concluída, fica como está", "info")
         self._travar(True)
-        self.log("Iniciando...", "titulo")
-        inicio = time.time()
+        self._proximas()
 
-        def trabalho():
-            return ex.rodar()
-
-        def fim(resumo):
-            self._terminou(resumo, time.time() - inicio)
-
-        def erro(e):
-            self.log(f"Erro: {e}", "erro")
-            with open(pasta_dados() / "erro_execucao.txt", "w", encoding="utf-8") as f:
-                f.write("".join(traceback.format_exception(e)))
-            self._terminou(None, 0, str(e))
-        self.app.tarefa(trabalho, fim, erro)
+    def _proximas(self):
+        """Começa as planilhas da fila até o limite de abas."""
+        limite = max(1, int(self.app.cfg.get("max_abas", 3)))
+        while self._fila and len(self.rodando) < limite and not self._parando and not self.app.fechando:
+            i, p, s = self._fila.pop(0)
+            varias = len(self.planilhas) > 1
+            ex = self.auto.classe(p, self.app.cfg, AvisosTela(self.app, self, i, Path(p).name if varias else ""), s)
+            if varias:
+                ex.ROTULO = f"{ex.ROTULO} {i}"
+                self.log(f"[{i}] {Path(p).name} → aba “[{ex.ROTULO}]”", "titulo")
+            self.rodando[i] = ex
+            self.app.tarefa(ex.rodar, lambda r, i=i, p=p: self._uma_terminou(i, p, r, ""),
+                            lambda e, i=i, p=p: self._uma_terminou(i, p, None, e))
+        self.app.atualizar_menu()
 
     def parar(self):
-        if self.execucao:
-            self.execucao.parar.set()
-            self.b_parar.configure(state="disabled", text="Parando...")
-            self.log("Parando: termino o registro atual e salvo.", "aviso")
+        if not self.ocupada:
+            return
+        self._parando = True
+        self._fila = []
+        for ex in self.rodando.values():
+            ex.parar.set()
+        self.b_parar.configure(state="disabled", text="Parando...")
+        self.log("Parando: termino o registro atual de cada aba e salvo.", "aviso")
 
     def _travar(self, rodando):
-        self.b_iniciar.configure(state="disabled" if rodando else "normal")
+        for b in (self.b_iniciar, self.b_escolher, self.b_mais):
+            b.configure(state="disabled" if rodando else "normal")
         self.b_parar.configure(state="normal" if rodando else "disabled", text="Parar e salvar")
         self.app.telas["Opções"].travar(self.app.executando)
         self.app.atualizar_menu()
 
-    def _terminou(self, resumo, duracao, erro=""):
-        self.execucao = None
+    def _uma_terminou(self, ident, planilha, resumo, erro):
+        ex = self.rodando.pop(ident, None)
+        if erro:
+            self.log(f"{'[' + str(ident) + '] ' if len(self.planilhas) > 1 else ''}Erro: {erro}", "erro")
+            try:
+                with open(pasta_dados() / "erro_execucao.txt", "w", encoding="utf-8") as f:
+                    f.write("".join(traceback.format_exception(erro)))
+            except OSError:
+                pass
+        self._resumos.append((ident, planilha, resumo, str(erro) if erro else "", ex))
+        if self._fila and not self._parando and not self.app.fechando:
+            self._proximas()
+            return
+        if not self.rodando:
+            self._terminou()
+        else:
+            self.app.atualizar_menu()
+
+    def _terminou(self):
+        self._fila = []
         self._travar(False)
         if self.app.fechando:
             if not self.app.executando:
@@ -611,40 +744,83 @@ class TelaConsulta(ctk.CTkFrame):
                     self.bell()
             except Exception:  # noqa: BLE001
                 pass
-        self.usar_planilha(self.planilha)
-        if not resumo:
-            messagebox.showerror(NOME_APP, f"A consulta parou.\n\n{erro}", parent=self)
-            return
-        c = resumo["contagem"]
-        texto = self.auto.classe.MODELO.texto_resumo(c)
-        if resumo["motivo"]:
-            cab = (f"Parou antes do fim: {resumo['motivo']}.\nFeitos {resumo['feitos']} de {resumo['total']}. "
-                   "Para continuar, clique em Continuar.\n\n")
+        resumos = sorted(self._resumos, key=lambda r: r[0])
+        duracao = time.time() - self._inicio
+        self.usar_planilhas(self.planilhas)
+        soma = {}
+        linhas, arquivos, completo = [], [], True
+        feitas = {p for _, p, _, _, _ in resumos}
+        for i, p in getattr(self, "_ja_concluidas", []):
+            linhas.append(f"{i}. {Path(p).name}: já estava concluída")
+        for i, p in enumerate(self.planilhas, 1):
+            if p not in feitas and (i, p) not in getattr(self, "_ja_concluidas", []):
+                completo = False
+                linhas.append(f"{i}. {Path(p).name}: não começou")
+        for ident, p, r, erro, _ in resumos:
+            nome = Path(p).name
+            if not r:
+                completo = False
+                linhas.append(f"{ident}. {nome}: parou com erro: {erro}")
+                continue
+            for k, n in r["contagem"].items():
+                soma[k] = soma.get(k, 0) + n
+            if r["arquivo"]:
+                arquivos.append(r["arquivo"])
+            if r["motivo"]:
+                completo = False
+                linhas.append(f"{ident}. {nome}: parou ({r['motivo']}), {r['feitos']} de {r['total']}")
+            else:
+                linhas.append(f"{ident}. {nome}: concluída ({r['total']} registros)")
+        linhas.sort(key=lambda x: int(x.split(".")[0]))
+        texto = self.auto.classe.MODELO.texto_resumo(soma)
+        if len(resumos) == 1 and len(self.planilhas) == 1:
+            _, _, r, erro, _ = resumos[0]
+            if not r:
+                messagebox.showerror(NOME_APP, f"Parou.\n\n{erro}", parent=self)
+                return
+            cab = (f"Parou antes do fim: {r['motivo']}.\nFeitos {r['feitos']} de {r['total']}. "
+                   "Para continuar, clique em Continuar.\n\n" if r["motivo"]
+                   else f"Concluído em {tempo_legivel(duracao)}.\n\n")
         else:
-            cab = f"Concluído em {tempo_legivel(duracao)}.\n\n"
-        self.log(cab.strip() + "\n" + texto, "ok" if not resumo["motivo"] else "aviso")
-        if resumo["arquivo"]:
-            self.log(f"Resultado: {resumo['arquivo']}", "info")
+            cab = (f"{'Concluído' if completo else 'Terminou'} em {tempo_legivel(duracao)}.\n\n"
+                   + "\n".join(linhas) + ("\n\nPara continuar o que parou, clique em Continuar." if not completo else "")
+                   + "\n\nTotal:\n")
+        self.log(cab.strip() + "\n" + texto, "ok" if completo else "aviso")
+        for a in arquivos:
+            self.log(f"Resultado: {a}", "info")
         messagebox.showinfo(NOME_APP, cab + texto, parent=self)
-        if resumo["arquivo"] and self.app.cfg.get("abrir_ao_terminar") and not resumo["motivo"]:
-            abrir_no_sistema(resumo["arquivo"])
+        if arquivos and completo and self.app.cfg.get("abrir_ao_terminar"):
+            for a in arquivos[:4]:
+                abrir_no_sistema(a)
+            if len(arquivos) > 4:
+                abrir_no_sistema(Path(arquivos[0]).parent)
+
+    def _logs_existentes(self):
+        prefixo = self.auto.classe.MODELO.prefixo
+        out = []
+        for p, s in zip(self.planilhas, sufixos(self.planilhas)):
+            alvo = prefixo + (f" - {s}" if s else "")
+            logs = [x for x in Path(p).parent.glob(f"{glob_escape(alvo)}*.xlsx")
+                    if s or not x.stem[len(alvo):].startswith(" - ")]
+            logs = [x for x in logs if "(cópia para consulta)" not in x.name]
+            if logs:
+                out.append(max(logs, key=lambda x: x.stat().st_mtime))
+        return out
 
     def abrir_resultado(self):
-        prefixo = self.auto.classe.MODELO.prefixo
-        minha = self.execucao is not None
-        if minha:
-            alvo = Path(self.execucao.caminho_log)
+        alvos = []
+        if self.rodando:
+            # Abrir o próprio arquivo travaria a gravação: abre uma cópia
+            for ex in self.rodando.values():
+                a = Path(ex.caminho_log)
+                if a.exists():
+                    copia = a.with_name(f"{a.stem} (cópia para consulta).xlsx")
+                    shutil.copyfile(a, copia)
+                    alvos.append(copia)
         else:
-            pasta = Path(self.planilha).parent
-            logs = sorted(pasta.glob(f"{prefixo}*.xlsx"), key=lambda p: p.stat().st_mtime, reverse=True)
-            alvo = logs[0] if logs else None
-        if alvo and alvo.exists():
-            if minha:
-                # Abrir o próprio arquivo travaria a gravação: abre uma cópia
-                copia = alvo.with_name(f"{prefixo} (cópia para consulta).xlsx")
-                shutil.copyfile(alvo, copia)
-                alvo = copia
-            abrir_no_sistema(alvo)
+            alvos = self._logs_existentes()
+        for a in alvos[:5]:
+            abrir_no_sistema(a)
 
     def abrir_pasta(self):
         abrir_no_sistema(Path(self.planilha).parent if self.planilha else Path.home())
@@ -868,6 +1044,17 @@ class TelaOpcoes(ctk.CTkScrollableFrame):
         om.pack(side="left", padx=8)
         ctk.CTkLabel(f, text="falhas iguais seguidas", font=fonte(13), text_color=TEXTO).pack(side="left")
         self.controles.append(om)
+        f = ctk.CTkFrame(c, fg_color="transparent")
+        f.pack(anchor="w", padx=16, pady=(0, 14))
+        ctk.CTkLabel(f, text="Com várias planilhas na mesma automação, rodar até", font=fonte(13),
+                     text_color=TEXTO).pack(side="left")
+        om = ctk.CTkOptionMenu(f, values=["1", "2", "3", "4", "5", "6"], width=60, font=fonte(13), fg_color=AZUL,
+                               command=lambda v: self._gravar(max_abas=int(v)))
+        om.set(str(cfg.get("max_abas", 3)))
+        om.pack(side="left", padx=8)
+        ctk.CTkLabel(f, text="abas ao mesmo tempo (as outras esperam na fila)", font=fonte(13),
+                     text_color=TEXTO).pack(side="left")
+        self.controles.append(om)
 
         c = self._cartao("Cadastro de responsável")
         self._chave(c, "resp_autorizar_contato", "No cadastro novo (formulário CPE), marcar como Sim as "
@@ -926,16 +1113,17 @@ class TelaOpcoes(ctk.CTkScrollableFrame):
             # O botão Continuar (N) depende disso
             for nome in ("Consulta", "Atualizar PCD", "Cadastrar responsável"):
                 tela = self.app.telas[nome]
-                if tela.planilha and not self.app.executando:
-                    tela.usar_planilha(tela.planilha)
+                if tela.planilhas and not tela.ocupada:
+                    tela.usar_planilhas(tela.planilhas)
 
     def _salvar_sit(self):
         self._gravar(nao_acessar=[s for s, v in self.sit.items() if v.get()])
 
     def _salvar_pesq(self, valor):
         self._gravar(pesquisar={"CPF e CNPJ": "ambos", "Só CNPJ": "cnpj", "Só CPF": "cpf"}[valor])
-        if self.app.telas["Consulta"].planilha:
-            self.app.telas["Consulta"].usar_planilha(self.app.telas["Consulta"].planilha)
+        tela = self.app.telas["Consulta"]
+        if tela.planilhas and not tela.ocupada:
+            tela.usar_planilhas(tela.planilhas)
 
     def _tema(self, valor):
         self._gravar(tema=valor)

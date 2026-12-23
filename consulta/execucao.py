@@ -32,12 +32,16 @@ class Execucao:
     ROTULO = "Consulta"         # nome e cor da aba do Chrome desta automação
     COR = "#1a5fb4"
 
-    def __init__(self, planilha, cfg: dict, avisos: Avisos | None = None):
+    def __init__(self, planilha, cfg: dict, avisos: Avisos | None = None, sufixo: str = ""):
+        """sufixo: quando várias planilhas da mesma pasta rodam juntas, cada uma tem o seu resultado
+        (Log_Final - <nome da planilha>.xlsx)."""
         self.planilha = Path(planilha)
         self.cfg = cfg
         self.av = avisos or Avisos()
         self.parar = threading.Event()
-        self.caminho_log = self.planilha.with_name(self.MODELO.nome_arquivo)
+        self.sufixo = sufixo
+        self.prefixo = self.MODELO.prefixo + (f" - {sufixo}" if sufixo else "")
+        self.caminho_log = self.planilha.with_name(self.prefixo + ".xlsx")
         self.resumo: dict = {}
 
     # ---------------------------------------------------------------- ganchos
@@ -89,8 +93,11 @@ class Execucao:
         melhor, arquivo = vazio, None
         lugares = {d.chave: i for i, d in enumerate(docs)}
         pasta = glob.escape(str(self.planilha.parent))
-        for arq in sorted(glob.glob(os.path.join(pasta, f"{self.MODELO.prefixo}*.xlsx")), key=os.path.getmtime,
+        for arq in sorted(glob.glob(os.path.join(pasta, f"{glob.escape(self.prefixo)}*.xlsx")), key=os.path.getmtime,
                           reverse=True):
+            resto = Path(arq).stem[len(self.prefixo):]
+            if not self.sufixo and resto.startswith(" - "):
+                continue                      # resultado de outra planilha da mesma pasta
             achados = list(vazio)
             for r in self.MODELO.ler(arq):
                 i = lugares.get((r["Linha"].removesuffix(".0"), r[self.MODELO.chave]))
@@ -133,12 +140,13 @@ class Execucao:
             self.av.log(f"Continuando: {feitos} já feitos, faltam {len(docs) - feitos}.", "info")
             return melhor
         if self.caminho_log.exists():
-            guardado = self.caminho_log.with_name(time.strftime("Log_Anterior_%Y%m%d_%H%M%S.xlsx"))
+            guardado = self.caminho_log.with_name(time.strftime(
+                "Log_Anterior" + (f" - {self.sufixo}" if self.sufixo else "") + "_%Y%m%d_%H%M%S.xlsx"))
             try:
                 os.replace(self.caminho_log, guardado)
                 self.av.log(f"Resultado anterior guardado em {guardado.name}", "info")
             except OSError:
-                self.caminho_log = self.caminho_log.with_name(time.strftime("Log_Final_%Y%m%d_%H%M%S.xlsx"))
+                self.caminho_log = self.caminho_log.with_name(time.strftime(f"{self.prefixo}_%Y%m%d_%H%M%S.xlsx"))
         return vazio
 
     # ------------------------------------------------------------------
@@ -216,7 +224,8 @@ class Execucao:
                 av.log(self.linha_resultado(r),
                        {"erro": "erro", "vermelho": "baixada", "amarelo": "suspensa", "verde": "ok"}.get(cor, ""))
                 try:
-                    self.caminho_log = self.MODELO.gravar(self.caminho_log, [x for x in prontos if x], self.planilha.name)
+                    self.caminho_log = self.MODELO.gravar(self.caminho_log, [x for x in prontos if x], self.planilha.name,
+                                                          self.prefixo)
                 except Exception as e:  # noqa: BLE001
                     av.log(f"O resultado parcial não foi salvo: {e}", "aviso")
                 aviso_progresso()
@@ -242,7 +251,7 @@ class Execucao:
         if self.parar.is_set() and faltam and not motivo:
             motivo = "você clicou em Parar"
         if resultados:
-            self.caminho_log = self.MODELO.gravar(self.caminho_log, resultados, self.planilha.name)
+            self.caminho_log = self.MODELO.gravar(self.caminho_log, resultados, self.planilha.name, self.prefixo)
         self.resumo = {"total": total, "feitos": total - faltam, "faltam": faltam, "motivo": motivo,
                        "contagem": self.MODELO.contar(resultados), "arquivo": str(self.caminho_log) if resultados else ""}
         return self.resumo
