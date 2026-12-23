@@ -79,12 +79,12 @@ e o que aconteceu com o CPF, o CNPJ e o relacionamento, a **etapa com problema**
 
 ## Atualizar PCD
 
-Na tela **Atualizar PCD**, escolha uma planilha com as colunas `CPF`, `PCD` (SIM ou NÃO) e `Tipo`
+Na tela **Atualizar PCD**, escolha uma planilha com as colunas `CPF`, `PCD` (Sim, Não, Não Informado ou Prefiro não informar) e `Tipo`
 (o botão **Modelo** salva uma pronta, com listas). O tipo é escrito como no FOCO: Física/Motora,
 Visual, Auditiva, Transtorno do Espectro Autista (TEA) ou Intelectual; vários tipos separados por `;`.
 
-Para cada CPF: pesquisa, abre o cadastro, clica no lápis de "Pessoa com deficiência", escolhe Sim
-ou Não, passa os tipos para "Escolhidos" em "Deficiência" (um por vez) e salva. Por padrão, os
+Para cada CPF: pesquisa, abre o cadastro, clica no lápis de "Pessoa com deficiência", escolhe a opção da planilha,
+passa os tipos para "Escolhidos" em "Deficiência" (um por vez) se a opção for Sim e salva. O tipo é obrigatório somente para Sim. Por padrão, os
 tipos ficam iguais aos da planilha (em **Opções** dá para só acrescentar).
 
 - Quem já está correto não é editado ("Já estava correto").

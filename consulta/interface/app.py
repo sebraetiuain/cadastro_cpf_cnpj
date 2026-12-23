@@ -92,7 +92,7 @@ PCD = Automacao(
     contadores=(("atualizado", "Atualizados", VERDE), ("ja_correto", "Já corretos", AZUL),
                 ("nao_encontrado", "Não encontrados", LARANJA), ("invalido", "Problema na planilha", CINZA),
                 ("erro", "Com erro", VERMELHO)),
-    dica_planilha="Colunas CPF, PCD (SIM/NÃO) e Tipo (.xlsx ou .csv)",
+    dica_planilha="Colunas CPF, PCD (Sim, Não, Não Informado ou Prefiro não informar) e Tipo (.xlsx ou .csv)",
     modelo_arquivo="Modelo PCD.xlsx",
     chave_cfg="ultima_planilha_pcd",
     descrever_info=lambda i: (f"{i['linhas']} linhas · {i['sim']} SIM · {i['nao']} NÃO"

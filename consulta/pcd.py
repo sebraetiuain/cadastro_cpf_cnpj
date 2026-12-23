@@ -1,7 +1,7 @@
 """Atualização de Pessoa com deficiência (PCD) no cadastro de pessoa física do FOCO.
 
-Planilha: CPF | PCD (SIM ou NÃO) | Tipo (um ou mais, separados por ; ). Passos, como na gravação:
-pesquisar o CPF > Continuar > lápis "Editar Pessoa com deficiência" > escolher Sim/Não >
+Planilha: CPF | PCD (Sim, Não, Não Informado ou Prefiro não informar) | Tipo (um ou mais, separados por ; ).
+Pesquisar o CPF > Continuar > lápis "Editar Pessoa com deficiência" > escolher a opção de PCD >
 no grupo "Deficiência" passar os tipos de "Disponíveis" para "Escolhidos" > Salvar.
 """
 from __future__ import annotations
@@ -21,7 +21,7 @@ from .foco import TEMPO_CADASTRO, TEMPO_ELEMENTO, Falha, Foco, PrecisaLogin, exa
 TIPOS = ("Física/Motora", "Visual", "Auditiva", "Transtorno do Espectro Autista (TEA)", "Intelectual")
 CAMPO_PCD = "Pessoa com deficiência"
 GRUPO_TIPOS = "Deficiência"
-SIM, NAO = "Sim", "Não"
+SIM, NAO, NAO_INFORMADO, PREFIRO_NAO_INFORMAR = "Sim", "Não", "Não Informado", "Prefiro não informar"
 
 _RECONHECER = (
     (re.compile(r"fisic|motor"), "Física/Motora"),
@@ -56,6 +56,10 @@ def ler_sim_nao(texto) -> str:
         return SIM
     if n in ("nao", "n", "0", "false", "falso", "no", "nao pcd"):
         return NAO
+    if n == normalizar(NAO_INFORMADO):
+        return NAO_INFORMADO
+    if n == normalizar(PREFIRO_NAO_INFORMAR):
+        return PREFIRO_NAO_INFORMAR
     return ""
 
 
@@ -109,14 +113,18 @@ def ler_planilha_pcd(caminho):
         if not cpf_valido(cpf):
             problema, cpf = "CPF inválido", ""
         elif not pcd:
-            problema = f"PCD vazio ou inválido ({texto_pcd or 'vazio'}): use SIM ou NÃO"
+            problema = (f"PCD vazio ou inválido ({texto_pcd or 'vazio'}): "
+                        f"use {SIM}, {NAO}, {NAO_INFORMADO} ou {PREFIRO_NAO_INFORMAR}")
         elif pcd == SIM and not tipos:
             problema = f"PCD SIM sem tipo reconhecido ({texto_tipo or 'vazio'})"
         elif pcd == SIM and sobra:
             problema = f"Tipo não reconhecido: “{sobra}”. Use exatamente como no FOCO"
         regs.append(RegistroPCD(n, original, cpf, pcd, tipos if pcd == SIM else [], texto_tipo, texto_pcd, problema))
     info = {"linhas": len(regs) + vazias, "linhas_vazias": vazias, "sim": sum(r.pcd == SIM for r in regs),
-            "nao": sum(r.pcd == NAO for r in regs), "invalidos": sum(bool(r.problema) for r in regs)}
+            "nao": sum(r.pcd == NAO for r in regs),
+            "nao_informado": sum(r.pcd == NAO_INFORMADO for r in regs),
+            "prefiro_nao_informar": sum(r.pcd == PREFIRO_NAO_INFORMAR for r in regs),
+            "invalidos": sum(bool(r.problema) for r in regs)}
     return regs, info
 
 
@@ -142,7 +150,7 @@ def _categoria(r) -> str:
 MODELO_PCD = relatorio.Modelo(
     nome_arquivo="Log_PCD.xlsx",
     colunas=["Linha", "CPF", "PCD (planilha)", "Tipo (planilha)", "Origem", "Antes no FOCO", "Depois no FOCO", "Status"],
-    larguras=[8, 15, 14, 40, 16, 45, 45, 60],
+    larguras=[8, 15, 25, 40, 16, 45, 45, 60],
     chave="CPF",
     categoria=_categoria,
     categorias={
@@ -176,7 +184,11 @@ class FocoPCD(Foco):
 
     def _valor_combo(self):
         c = self._combo()
-        v = (c.get_attribute("data-value") or c.inner_text() or "").strip()
+        texto = (c.inner_text() or "").strip()
+        valor = ler_sim_nao(texto)
+        if valor:
+            return valor
+        v = (c.get_attribute("data-value") or texto).strip()
         return "" if v.startswith("-") else v
 
     def _grupo(self):
@@ -387,7 +399,7 @@ class FocoPCD(Foco):
                 ok = antes_pcd == SIM and (set(antes_tipos) == set(tipos) if self.remover_outros
                                            else set(tipos) <= set(antes_tipos))
             else:
-                ok = antes_pcd == NAO and not antes_tipos
+                ok = antes_pcd == pcd and not antes_tipos
             if ok:
                 self._cancelar()
                 return self.resultado("Já estava correto" + obs, origem, antes, antes)
@@ -403,7 +415,7 @@ class FocoPCD(Foco):
                     for t in self._opcoes(grupo, "Escolhidos"):
                         self.log(f" • Tirar “{t}”")
                         self._mover(t, "Escolhidos")
-                self._escolher_pcd(NAO)
+                self._escolher_pcd(pcd)
                 escolhidos = []
             esperado = formatar(self._valor_combo(), escolhidos)
 
@@ -453,6 +465,7 @@ class ExecucaoPCD(Execucao):
 
     def descrever_planilha(self, info, total):
         return (f"Planilha: {self.planilha.name} — {total} CPF ({info['sim']} PCD SIM, {info['nao']} NÃO, "
+                f"{info['nao_informado']} {NAO_INFORMADO}, {info['prefiro_nao_informar']} {PREFIRO_NAO_INFORMAR}, "
                 f"{info['invalidos']} com problema)")
 
     def titulo_registro(self, d):
