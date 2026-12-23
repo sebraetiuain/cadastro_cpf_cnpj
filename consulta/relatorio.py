@@ -107,6 +107,23 @@ class Modelo:
             os.replace(temporario, caminho)
         return caminho
 
+    def planilha_do_log(self, caminho) -> str:
+        """Nome da planilha de origem anotado na aba Resumo ('' se não houver)."""
+        import openpyxl
+        try:
+            wb = openpyxl.load_workbook(caminho, read_only=True, data_only=True)
+        except Exception:  # noqa: BLE001
+            return ""
+        try:
+            if "Resumo" not in wb.sheetnames:
+                return ""
+            for v in wb["Resumo"].iter_rows(min_row=1, max_row=6, values_only=True):
+                if v and str(v[0] or "").strip() == "Planilha":
+                    return str(v[1] or "").strip()
+            return ""
+        finally:
+            wb.close()
+
     def ler(self, caminho) -> list[dict]:
         """Linhas da primeira aba de um log deste modelo. [] se não for um."""
         import openpyxl

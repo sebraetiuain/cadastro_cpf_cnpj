@@ -56,8 +56,8 @@ def atualizar() -> bool:
                 A.instalar(v)
                 fila.put(("fim", True))
                 return
-        except Exception:  # noqa: BLE001 - sem internet ou GitHub fora: abre a versão instalada
-            pass
+        except Exception as e:  # noqa: BLE001 - sem internet ou GitHub fora: abre a versão instalada
+            A.registrar_erro(f"ao abrir: {type(e).__name__}: {e}")
         fila.put(("fim", False))
 
     janela = tk.Tk()
@@ -97,7 +97,12 @@ def main() -> None:
         trava.close()
         A.reiniciar()
         return
-    A.instalar_bibliotecas()
+    try:
+        A.instalar_bibliotecas()
+    except A.ErroAtualizacao as e:
+        A.registrar_erro(f"bibliotecas: {e}")
+        mensagem("Consulta CPF/CNPJ", str(e))
+        return
     from consulta.interface.app import App
     app = App()
     A.confirmar_abertura()

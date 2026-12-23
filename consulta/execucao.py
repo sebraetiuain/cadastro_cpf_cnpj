@@ -93,11 +93,18 @@ class Execucao:
         melhor, arquivo = vazio, None
         lugares = {d.chave: i for i, d in enumerate(docs)}
         pasta = glob.escape(str(self.planilha.parent))
-        for arq in sorted(glob.glob(os.path.join(pasta, f"{glob.escape(self.prefixo)}*.xlsx")), key=os.path.getmtime,
+        base = self.MODELO.prefixo
+        for arq in sorted(glob.glob(os.path.join(pasta, f"{glob.escape(base)}*.xlsx")), key=os.path.getmtime,
                           reverse=True):
-            resto = Path(arq).stem[len(self.prefixo):]
-            if not self.sufixo and resto.startswith(" - "):
-                continue                      # resultado de outra planilha da mesma pasta
+            nome = Path(arq).stem
+            if "(cópia para consulta)" in nome or nome.startswith("~"):
+                continue
+            resto = nome[len(self.prefixo):] if nome.startswith(self.prefixo) else None
+            proprio = resto is not None and (bool(self.sufixo) or not resto.startswith(" - "))
+            if not proprio and self.MODELO.planilha_do_log(arq) != self.planilha.name:
+                # Resultado de outra planilha da mesma pasta. Se a aba Resumo diz que é desta planilha (por exemplo,
+                # ela rodou sozinha antes e agora roda junto com outras), vale para continuar.
+                continue
             achados = list(vazio)
             for r in self.MODELO.ler(arq):
                 i = lugares.get((r["Linha"].removesuffix(".0"), r[self.MODELO.chave]))

@@ -1,5 +1,11 @@
 # Novidades
 
+## 1.5.1
+- Planilhas em lista: cada uma mostra o que está acontecendo (quantos registros, quantos já feitos, na fila, rodando, concluída) e tem um × para tirar da lista. Tirar uma que está rodando para só ela, salvando o que já foi feito; as outras continuam.
+- "+ Adicionar" funciona com a automação rodando: a planilha nova entra na fila e começa numa aba nova, sem mexer nas que estão rodando.
+- Corrigido: adicionar uma planilha da mesma pasta fazia a anterior começar do zero (o resultado dela mudava de nome). Agora ela continua do resultado que já tinha.
+- Atualização mais resistente a redes de empresa: não usa mais a API do GitHub (que tem limite de consultas por endereço de internet), confere cada arquivo baixado e, no Windows, tenta de novo pelo proxy do próprio Windows. Se não houver conexão, o programa abre a versão instalada normalmente, e o detalhe do erro fica em erro_atualizacao.txt.
+
 ## 1.5.0
 - Várias planilhas na mesma automação: em "Escolher" selecione mais de um arquivo (Ctrl ou Shift), ou use "+ Adicionar" para juntar arquivos de outras pastas. Cada planilha roda na sua própria aba do Chrome do bot, numerada: "[Consulta 1]", "[Consulta 2]"...
 - Até 3 abas ao mesmo tempo por automação (ajuste em Opções > Execução); as outras esperam na fila e começam sozinhas.

@@ -42,6 +42,10 @@ Cada uma usa a própria aba do Chrome do bot, marcada com o nome e a cor dela (t
 trabalhar no FOCO, abra outra aba. A aba fecha sozinha no fim. No menu, o que está rodando aparece
 em verde. Gravar passos e Mapear a tela continuam exigindo que nenhuma automação esteja rodando.
 
+Na mesma automação, a lista de planilhas mostra a situação de cada uma. **+ Adicionar** funciona
+também com tudo rodando: a planilha nova entra na fila e ganha uma aba. O **×** tira uma planilha da
+lista; se ela estiver rodando, só ela para, e o que foi feito fica salvo.
+
 ## Resultado
 
 `Log_Final.xlsx`, na pasta da planilha, salvo a cada registro:
@@ -121,7 +125,15 @@ anterior, e dá para voltar em **Versões**. Se uma versão nova não abrir, a a
 Para publicar uma versão:
 
 1. Suba `__version__` em `consulta/__init__.py` e anote em `NOVIDADES.md`.
-2. Faça o push na `main` (opcional: crie a tag `v1.2.3` para ela aparecer na lista de versões).
+2. `git add -A && python ferramentas/gerar_manifesto.py && git add MANIFESTO.txt`
+3. Faça o push na `main` (opcional: crie a tag `v1.2.3` para ela aparecer na lista de versões).
+
+O `MANIFESTO.txt` lista os arquivos e a soma de conferência de cada um. Com ele, a atualização usa
+só `raw.githubusercontent.com` (sem a API do GitHub, que tem limite de 60 consultas por hora por
+endereço de internet, e numa empresa várias máquinas saem pelo mesmo endereço). Se o Python não
+conseguir conexão, no Windows o programa tenta pelo PowerShell, que usa o proxy configurado no
+Windows. Sem conexão, abre a versão instalada; o detalhe fica em
+`%APPDATA%\ConsultaCPFCNPJ\erro_atualizacao.txt`.
 
 Se mudar o `requirements.txt`, o programa instala as bibliotecas novas no Python da pasta
 (precisa de internet). Para trocar o próprio Python, rode `ferramentas/montar_pacote_python.sh`

@@ -2,7 +2,7 @@
 import os
 from pathlib import Path
 
-__version__ = "1.5.0"
+__version__ = "1.5.1"
 NOME_APP = "Consulta CPF/CNPJ - FOCO"
 RAIZ = Path(__file__).resolve().parent.parent
 

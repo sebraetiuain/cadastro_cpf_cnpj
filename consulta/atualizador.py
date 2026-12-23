@@ -14,6 +14,8 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -64,18 +66,70 @@ def versao_local() -> str:
         return __version__
 
 
+def registrar_erro(texto: str) -> None:
+    """Guarda o detalhe técnico para o suporte (a mensagem na tela é curta)."""
+    try:
+        with open(pasta_dados() / "erro_atualizacao.txt", "a", encoding="utf-8") as f:
+            f.write(f"{datetime.now():%d/%m/%Y %H:%M:%S}  {texto}\n")
+    except OSError:
+        pass
+
+
+def _baixar_powershell(url: str, prazo: float, limite: int) -> bytes:
+    """Plano B no Windows: o PowerShell usa o proxy e o login de rede do Windows, que o Python não usa."""
+    destino = Path(tempfile.gettempdir()) / f"consulta_cpf_cnpj_{os.getpid()}_{time.time_ns()}.tmp"
+    comando = (
+        "$ProgressPreference='SilentlyContinue';"
+        "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;"
+        "$p=[Net.WebRequest]::GetSystemWebProxy();$p.Credentials=[Net.CredentialCache]::DefaultNetworkCredentials;"
+        "[Net.WebRequest]::DefaultWebProxy=$p;"
+        f"Invoke-WebRequest -UseBasicParsing -UseDefaultCredentials -TimeoutSec {int(prazo) + 5} "
+        f"-Headers @{{'User-Agent'='ConsultaCPFCNPJ/{__version__}';'Cache-Control'='no-cache'}} "
+        f"-Uri '{url}' -OutFile '{destino}'"
+    )
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", comando], capture_output=True,
+                           text=True, timeout=prazo + 10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if r.returncode or not destino.exists():
+            registrar_erro(f"PowerShell {url}: {(r.stderr or r.stdout).strip()[-300:]}")
+            erro = (r.stderr or "").lower()
+            if "403" in erro or "429" in erro:
+                raise ErroAtualizacao("O GitHub recusou o acesso agora (limite de consultas ou bloqueio da rede). "
+                                      "Tente mais tarde.")
+            raise ErroAtualizacao("Sem conexão com o GitHub, nem pelo Python nem pelo Windows. "
+                                  "A rede pode estar bloqueando github.com.")
+        d = destino.read_bytes()
+    except (OSError, subprocess.SubprocessError) as e:
+        registrar_erro(f"PowerShell {url}: {e}")
+        raise ErroAtualizacao("Sem conexão com o GitHub. Verifique a internet ou o proxy da rede.") from e
+    finally:
+        try:
+            destino.unlink()
+        except OSError:
+            pass
+    if len(d) > limite:
+        raise ErroAtualizacao("O pacote da atualização é maior que o esperado. Nada foi alterado.")
+    return d
+
+
 def _baixar(url: str, prazo: float, limite: int = 2_000_000) -> bytes:
     req = urllib.request.Request(url, headers={"User-Agent": f"ConsultaCPFCNPJ/{__version__}", "Cache-Control": "no-cache"})
     try:
         with urllib.request.urlopen(req, timeout=prazo) as r:
             d = r.read(limite + 1)
     except urllib.error.HTTPError as e:
+        registrar_erro(f"HTTP {e.code} {url}")
+        if e.code == 407 and sys.platform == "win32":          # proxy que pede o login do Windows
+            return _baixar_powershell(url, prazo, limite)
         if e.code in (403, 429):
             raise ErroAtualizacao("O GitHub recusou o acesso agora (limite de consultas ou bloqueio da rede). Tente mais tarde.") from e
         if e.code == 404:
             raise ErroAtualizacao("O projeto não foi encontrado no GitHub. O repositório precisa estar público.") from e
         raise ErroAtualizacao(f"O GitHub respondeu com erro {e.code}.") from e
     except OSError as e:
+        registrar_erro(f"{type(e).__name__} {url}: {e}")
+        if sys.platform == "win32":
+            return _baixar_powershell(url, prazo, limite)
         raise ErroAtualizacao("Sem conexão com o GitHub. Verifique a internet ou o proxy da rede.") from e
     if len(d) > limite:
         raise ErroAtualizacao("O pacote da atualização é maior que o esperado. Nada foi alterado.")
@@ -94,7 +148,7 @@ def procurar(prazo: float = 6) -> Versao | None:
 
 
 def versoes_publicadas() -> list[Versao]:
-    """Versões marcadas no GitHub (tags v1.2.3), da mais nova para a mais antiga."""
+    """Versões marcadas no GitHub (tags v1.2.3), da mais nova para a mais antiga. Usa a API (com limite)."""
     tags = json.loads(_baixar(f"{API}/tags?per_page=50", 12))
     vs = [Versao(t["name"].lstrip("v"), t["name"])
           for t in tags if re.fullmatch(r"v?\d+\.\d+\.\d+", t.get("name", ""))]
@@ -176,16 +230,39 @@ def _abrir_pacote(dados: bytes, tirar_raiz: bool) -> dict[str, bytes]:
     return out
 
 
+def _lista_de_arquivos(ref: str) -> dict[str, str]:
+    """{arquivo: sha256}. Vem do MANIFESTO.txt, que não usa a API do GitHub (ela tem limite de 60 consultas por
+    hora por endereço de internet, e numa rede de empresa várias máquinas saem pelo mesmo endereço)."""
+    try:
+        texto = _baixar(f"{RAW}/{ref}/MANIFESTO.txt", 15, 2_000_000).decode("utf-8")
+        lista = {}
+        for linha in texto.splitlines():
+            if linha.strip() and not linha.startswith("#"):
+                h, nome = linha.split("  ", 1)
+                lista[nome.strip()] = h.strip()
+        if lista:
+            return lista
+    except (ErroAtualizacao, ValueError, UnicodeDecodeError):
+        pass
+    arvore = json.loads(_baixar(f"{API}/git/trees/{ref}?recursive=1", 15, 5_000_000))   # versões antigas
+    return {i["path"]: "" for i in arvore.get("tree", []) if i.get("type") == "blob"}
+
+
 def _baixar_do_github(ref: str) -> dict[str, bytes]:
     """Só os arquivos do programa (sem o pacote do Python, que é grande e não muda a cada versão)."""
-    arvore = json.loads(_baixar(f"{API}/git/trees/{ref}?recursive=1", 15, 5_000_000))
-    nomes = [i["path"] for i in arvore.get("tree", []) if i.get("type") == "blob" and _do_programa(i["path"])]
+    lista = _lista_de_arquivos(ref)
     out: dict[str, bytes] = {}
     total = 0
-    for nome in nomes:
+    for nome, esperado in lista.items():
+        if not _do_programa(nome) or nome == "MANIFESTO.txt":
+            continue
         if RAIZ.resolve() not in (RAIZ / nome).resolve().parents:
             raise ErroAtualizacao("O pacote tem um caminho inválido. Nada foi alterado.")
         out[nome] = _baixar(f"{RAW}/{ref}/{urllib.request.quote(nome)}", 30, 10_000_000)
+        if esperado and hashlib.sha256(out[nome]).hexdigest() != esperado:
+            # Uma página de bloqueio do proxy no lugar do arquivo, ou o GitHub ainda com a versão anterior
+            raise ErroAtualizacao(f"O arquivo {nome} chegou diferente do publicado (rede ou GitHub ainda "
+                                  "atualizando). Nada foi alterado; tente de novo em alguns minutos.")
         total += len(out[nome])
         if total > MAX_DOWNLOAD:
             raise ErroAtualizacao("A atualização é maior que o esperado. Nada foi alterado.")
@@ -277,8 +354,14 @@ def instalar_bibliotecas() -> None:
                         "-r", str(req)],
                        capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if r.returncode:
-        raise ErroAtualizacao("A versão nova precisa de bibliotecas que não consegui baixar. "
-                              "Verifique a internet e abra de novo.\n\n" + (r.stderr or r.stdout)[-400:])
+        registrar_erro("pip: " + (r.stderr or r.stdout)[-600:])
+        # Sem internet para o pip: se o que está instalado já atende, abre assim mesmo
+        ok = subprocess.run([str(rt / "python.exe"), "-c", "import customtkinter, openpyxl, playwright"],
+                            capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if ok.returncode:
+            raise ErroAtualizacao("A versão nova precisa de bibliotecas que não consegui baixar. "
+                                  "Verifique a internet e abra de novo.\n\n" + (r.stderr or r.stdout)[-400:])
+        return
     marca.write_text(h)
 
 
