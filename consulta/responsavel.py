@@ -664,6 +664,8 @@ class FocoResponsavel(Foco):
 class ExecucaoResponsavel(Execucao):
 
     MODELO = MODELO_RESP
+    ROTULO = "Responsável"
+    COR = "#1e8e3e"
 
     def ler_documentos(self):
         return ler_planilha_resp(self.planilha)

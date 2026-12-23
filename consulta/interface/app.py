@@ -156,7 +156,6 @@ class App(ctk.CTk):
             pass
 
         self.fila: queue.Queue = queue.Queue()
-        self.execucao: Execucao | None = None
         self.planilha = ""
         self.fechando = False
 
@@ -256,9 +255,21 @@ class App(ctk.CTk):
     def avisar(self, texto, titulo=None):
         messagebox.showinfo(titulo or NOME_APP, texto, parent=self)
 
+    def execucoes(self):
+        """(nome da tela, execução) de cada automação rodando agora."""
+        return [(n, t.execucao) for n, t in self.telas.items() if getattr(t, "execucao", None)]
+
     @property
     def executando(self):
-        return self.execucao is not None
+        return bool(self.execucoes())
+
+    def atualizar_menu(self):
+        rodando = {n for n, _ in self.execucoes()}
+        if self.gravando:
+            rodando.add("Gravar passos")
+        for n, b in self.botoes_menu.items():
+            b.configure(text=f" ●  {n}" if n in rodando else f"   {n}",
+                        text_color="#8fe0a4" if n in rodando else "#dce6f5")
 
     @property
     def gravando(self):
@@ -292,12 +303,14 @@ class App(ctk.CTk):
             self.telas["Gravar passos"].parar()
             return
         if self.executando:
-            if not messagebox.askyesno(NOME_APP, "A consulta está rodando.\n\nParar, salvar o que já foi feito e fechar?",
-                                       parent=self):
+            nomes = ", ".join(n for n, _ in self.execucoes())
+            if not messagebox.askyesno(NOME_APP, f"Rodando agora: {nomes}.\n\n"
+                                       "Parar, salvar o que já foi feito e fechar?", parent=self):
                 return
             self.fechando = True
-            self.execucao.parar.set()
-            self.telas["Consulta"].log("Fechando: terminando o registro atual e salvando...", "aviso")
+            for nome, ex in self.execucoes():
+                ex.parar.set()
+                self.telas[nome].log("Fechando: terminando o registro atual e salvando...", "aviso")
             return
         self.destroy()
 
@@ -335,6 +348,7 @@ class TelaConsulta(ctk.CTkFrame):
         self.app = app
         self.auto = auto
         self.planilha = ""
+        self.execucao = None
         self.grid_columnconfigure((0, 1, 2), weight=1, uniform="passos")
         self.grid_rowconfigure(2, weight=1)
 
@@ -455,8 +469,7 @@ class TelaConsulta(ctk.CTkFrame):
         self.lbl_tempo.configure(text=f"Faltam cerca de {tempo_legivel(restante)}" if restante else "")
         for chave, lbl in self.chips.items():
             lbl.configure(text=str(contagem.get(chave, 0)))
-        if self.app.execucao and type(self.app.execucao) is self.auto.classe \
-                and Path(self.app.execucao.caminho_log).exists():
+        if self.execucao and Path(self.execucao.caminho_log).exists():
             self.b_resultado.configure(state="normal")
 
     def estado_chrome(self, aberto):
@@ -489,7 +502,7 @@ class TelaConsulta(ctk.CTkFrame):
             self.usar_planilha(arq)
 
     def usar_planilha(self, arq):
-        if self.app.executando:
+        if self.execucao:
             return
         self.planilha = arq
         self.app.planilha = arq
@@ -536,9 +549,12 @@ class TelaConsulta(ctk.CTkFrame):
 
     # ------------------------------------------------------------------
     def iniciar(self):
-        if not self.planilha or self.app.executando:
-            if self.app.executando:
-                self.app.avisar("Outra automação está rodando. Pare-a antes de começar esta.")
+        if not self.planilha or self.execucao:
+            return
+        outra = next((p for n, p in ((n, getattr(e, "planilha", None)) for n, e in self.app.execucoes())
+                      if p and Path(p) == Path(self.planilha)), None)
+        if outra:
+            self.app.avisar("Esta planilha já está rodando em outra automação. Use outra planilha ou espere terminar.")
             return
         if self.app.gravando:
             self.app.avisar("Pare a gravação de passos antes de iniciar a consulta.")
@@ -549,7 +565,7 @@ class TelaConsulta(ctk.CTkFrame):
                 return
         self.app.cfg = config.ler()
         ex = self.auto.classe(self.planilha, self.app.cfg, AvisosTela(self.app, self))
-        self.app.execucao = ex
+        self.execucao = ex
         self._travar(True)
         self.log("Iniciando...", "titulo")
         inicio = time.time()
@@ -568,21 +584,23 @@ class TelaConsulta(ctk.CTkFrame):
         self.app.tarefa(trabalho, fim, erro)
 
     def parar(self):
-        if self.app.execucao:
-            self.app.execucao.parar.set()
+        if self.execucao:
+            self.execucao.parar.set()
             self.b_parar.configure(state="disabled", text="Parando...")
             self.log("Parando: termino o registro atual e salvo.", "aviso")
 
     def _travar(self, rodando):
         self.b_iniciar.configure(state="disabled" if rodando else "normal")
         self.b_parar.configure(state="normal" if rodando else "disabled", text="Parar e salvar")
-        self.app.telas["Opções"].travar(rodando)
+        self.app.telas["Opções"].travar(self.app.executando)
+        self.app.atualizar_menu()
 
     def _terminou(self, resumo, duracao, erro=""):
-        self.app.execucao = None
+        self.execucao = None
         self._travar(False)
         if self.app.fechando:
-            self.app.destroy()
+            if not self.app.executando:
+                self.app.destroy()
             return
         if self.app.cfg.get("som_ao_terminar"):
             try:
@@ -613,9 +631,9 @@ class TelaConsulta(ctk.CTkFrame):
 
     def abrir_resultado(self):
         prefixo = self.auto.classe.MODELO.prefixo
-        minha = type(self.app.execucao) is self.auto.classe
+        minha = self.execucao is not None
         if minha:
-            alvo = Path(self.app.execucao.caminho_log)
+            alvo = Path(self.execucao.caminho_log)
         else:
             pasta = Path(self.planilha).parent
             logs = sorted(pasta.glob(f"{prefixo}*.xlsx"), key=lambda p: p.stat().st_mtime, reverse=True)
@@ -725,6 +743,7 @@ class TelaGravar(ctk.CTkFrame):
         self.b_pausar.configure(text="Pausar")
         self.b_parar.configure(text="Parar e salvar")
         self.lbl_estado.configure(text="● Gravando" if gravando else "")
+        self.after(50, self.app.atualizar_menu)
 
     def iniciar(self):
         if self.app.executando:

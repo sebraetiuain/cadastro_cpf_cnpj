@@ -29,6 +29,8 @@ class Execucao:
     """Consulta de situação cadastral. Outras automações herdam e trocam os ganchos marcados."""
 
     MODELO = relatorio.CONSULTA
+    ROTULO = "Consulta"         # nome e cor da aba do Chrome desta automação
+    COR = "#1a5fb4"
 
     def __init__(self, planilha, cfg: dict, avisos: Avisos | None = None):
         self.planilha = Path(planilha)
@@ -178,6 +180,7 @@ class Execucao:
 
         foco = self.criar_foco(porta=chrome.PORTA, log=log_foco,
                     pasta_erros=str(self.planilha.parent / "erros_consulta"), parar=self.parar,
+                    rotulo=self.ROTULO, cor=self.COR,
                     fator_tempo=2.0 if cfg.get("rede_lenta") else 1.0, fechar_abas=cfg.get("fechar_abas", True))
         motivo = ""
         feitos_agora, inicio = 0, time.time()

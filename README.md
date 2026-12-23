@@ -25,6 +25,14 @@ Precisa do **Google Chrome** instalado.
 (sem mudar a ordem das linhas): o botão vira **Continuar**. Registros com erro são refeitos, a não
 ser que você desligue "refazer os registros que deram erro" em **Opções**.
 
+## Várias automações ao mesmo tempo
+
+Consulta, Cadastrar responsável e Atualizar PCD podem rodar juntas, cada uma com sua planilha.
+Cada uma usa a própria aba do Chrome do bot, marcada com o nome e a cor dela (título `[Consulta]`,
+`[Responsável]` ou `[PCD]`, ícone, borda e selo no canto). Não use essas abas enquanto rodam; para
+trabalhar no FOCO, abra outra aba. A aba fecha sozinha no fim. No menu, o que está rodando aparece
+em verde. Gravar passos e Mapear a tela continuam exigindo que nenhuma automação esteja rodando.
+
 ## Resultado
 
 `Log_Final.xlsx`, na pasta da planilha, salvo a cada registro:

@@ -57,6 +57,47 @@ INPUT_TEXTO = (
     ":not([type=hidden]):not([type=button]):not([type=submit])"
 )
 
+# Marca a aba do Chrome de cada automação: título, ícone, borda e selo com a cor dela.
+# Tudo com pointer-events:none, para não atrapalhar cliques (do bot ou de quem olha).
+_SELO_JS = r"""
+(() => {
+  if (window.top !== window) return;
+  const R = __ROTULO__, C = __COR__, P = "[" + R + "] ";
+  const titulo = () => {
+    const t = document.title || "";
+    if (!t.startsWith(P)) document.title = P + t.replace(/^\[[^\]]*\]\s*/, "");
+  };
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="15" fill="' + C +
+    '"/><text x="16" y="22" font-size="17" text-anchor="middle" fill="white" font-family="Arial" font-weight="bold">' +
+    R.charAt(0) + '</text></svg>';
+  const href = "data:image/svg+xml," + encodeURIComponent(svg);
+  const icone = () => {
+    document.querySelectorAll("link[rel~='icon']").forEach(l => { if (!l.dataset.robo) l.remove(); });
+    let l = document.querySelector("link[data-robo]");
+    if (!l) { l = document.createElement("link"); l.rel = "icon"; l.dataset.robo = "1"; (document.head || document.documentElement).appendChild(l); }
+    if (l.getAttribute("href") !== href) l.setAttribute("href", href);
+  };
+  const selo = () => {
+    if (!document.body || document.getElementById("__selo_robo")) return;
+    const borda = document.createElement("div");
+    borda.id = "__borda_robo";
+    borda.style.cssText = "position:fixed;inset:0;border:4px solid " + C + ";pointer-events:none;z-index:2147483646";
+    const s = document.createElement("div");
+    s.id = "__selo_robo";
+    s.textContent = "\u{1F916} " + R + " · automação rodando nesta aba";
+    s.style.cssText = "position:fixed;z-index:2147483647;bottom:12px;left:12px;background:" + C + ";color:#fff;" +
+      "font:bold 13px 'Segoe UI',Arial,sans-serif;padding:6px 14px;border-radius:16px;" +
+      "box-shadow:0 2px 8px rgba(0,0,0,.35);pointer-events:none;opacity:.93";
+    document.body.appendChild(borda);
+    document.body.appendChild(s);
+  };
+  const tudo = () => { try { titulo(); icone(); selo(); } catch (_) {} };
+  tudo();
+  document.addEventListener("DOMContentLoaded", tudo);
+  setInterval(tudo, 1000);
+})();
+"""
+
 
 class Falha(Exception):
     """O passo não deu certo. A mensagem vai para o log."""
@@ -125,7 +166,8 @@ def nao_precisa_acessar(situacao, lista=NAO_ACESSAR):
 class Foco:
 
     def __init__(self, porta=9222, log=print, pasta_erros="", parar=None,
-                 nao_acessar=NAO_ACESSAR, fator_tempo=1.0, fechar_abas=True):
+                 nao_acessar=NAO_ACESSAR, fator_tempo=1.0, fechar_abas=True,
+                 rotulo="Robô", cor="#1a5fb4"):
         self.porta = porta
         self.log = log
         self.pasta_erros = pasta_erros
@@ -133,6 +175,8 @@ class Foco:
         self.nao_acessar = tuple(nao_acessar)
         self.fator_tempo = fator_tempo     # rede lenta: espera mais
         self.fechar_abas = fechar_abas
+        self.rotulo = rotulo
+        self.cor = cor
         self.pw = None
         self.pagina = None
         self._trocar_janela = True
@@ -154,22 +198,28 @@ class Foco:
 
         contexto = navegador.contexts[0]
 
-        abas = [
-            p for p in contexto.pages
-            if not p.url.startswith(("devtools:", "chrome-extension:"))
-        ]
-
-        # Prefere a aba que já está no Salesforce
-        abas.sort(key=lambda p: "force.com" not in p.url)
-
-        self.pagina = abas[0] if abas else contexto.new_page()
-
-        self.pagina.on("dialog", self._tratar_dialogo)
+        # Cada automação trabalha na sua própria aba: dá para rodar várias juntas
+        self.pagina = self._nova_aba(contexto)
 
         self.pagina.bring_to_front()
 
+    def _nova_aba(self, contexto):
+        import json
+
+        pagina = contexto.new_page()
+        pagina.on("dialog", self._tratar_dialogo)
+        js = _SELO_JS.replace("__ROTULO__", json.dumps(self.rotulo)).replace("__COR__", json.dumps(self.cor))
+        pagina.add_init_script(js)
+        return pagina
+
     def desconectar(self):
-        """Solta o Chrome sem fechá-lo."""
+        """Fecha a aba desta automação e solta o Chrome (sem fechá-lo)."""
+
+        if self.pagina and not self.pagina.is_closed():
+            try:
+                self.pagina.close(run_before_unload=False)
+            except Exception:
+                self._fechar_janela(self.pagina)
 
         if self.pw:
             try:
@@ -404,8 +454,7 @@ class Foco:
                     self._registrar_erro("abas_abertas")
 
                 antiga = self.pagina
-                self.pagina = antiga.context.new_page()
-                self.pagina.on("dialog", self._tratar_dialogo)
+                self.pagina = self._nova_aba(antiga.context)
                 self._fechar_janela(antiga)
 
         self.pagina.goto(

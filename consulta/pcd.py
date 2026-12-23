@@ -445,6 +445,8 @@ class FocoPCD(Foco):
 class ExecucaoPCD(Execucao):
 
     MODELO = MODELO_PCD
+    ROTULO = "PCD"
+    COR = "#7b3fb5"
 
     def ler_documentos(self):
         return ler_planilha_pcd(self.planilha)

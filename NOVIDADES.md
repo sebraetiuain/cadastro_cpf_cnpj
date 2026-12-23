@@ -1,5 +1,11 @@
 # Novidades
 
+## 1.4.0
+- Dá para rodar mais de uma automação ao mesmo tempo (Consulta, Cadastrar responsável e Atualizar PCD), cada uma com sua planilha.
+- Cada automação trabalha na sua própria aba do Chrome do bot, marcada com o nome e a cor dela: título "[Consulta]", "[Responsável]" ou "[PCD]", ícone colorido, borda e um selo no canto da página. A aba fecha sozinha quando a automação termina.
+- No menu do programa, as automações que estão rodando aparecem em verde com ●.
+- Ao fechar o programa, todas param salvando o que já foi feito.
+
 ## 1.3.1
 - Cadastrar responsável: se o relacionamento falhar (por exemplo, CPF recém-cadastrado que ainda não aparece na busca de contatos), o bot espera, recarrega a página do CNPJ e tenta de novo. Padrão: 2 tentativas com 15 s de espera (o dobro quando o CPF acabou de ser cadastrado); ajuste em Opções > Cadastro de responsável.
 - Quando der certo só na 2ª tentativa, isso fica anotado em Observações.
